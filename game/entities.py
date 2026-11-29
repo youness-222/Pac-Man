@@ -11,13 +11,6 @@ class Direction(Enum):
     DOWN = (0, 1, SOUTH)
     LEFT = (-1, 0, WEST)
 
-    def __init__(self, dx: int, dy: int, wall: int) -> None:
-        """Store the x step, the y step and the matching wall bit."""
-        self.dx = dx
-        self.dy = dy
-        self.wall = wall
-
-
 class Entity:   
     """Base class for the player and the ghosts: a cell and a facing."""
 
@@ -27,7 +20,7 @@ class Entity:
         self.y = y
         self.direction = direction
         self._spawn = (x, y)
-
+        
     @property
     def position(self) -> Tuple[int, int]:
         """Return the current cell as an (x, y) pair."""
@@ -53,8 +46,7 @@ class Player(Entity):
         """Place the player on its spawn cell with the given lives."""
         super().__init__(x, y)
         self.lives = lives
-        self.next_direction: Optional[Direction] = None
-
+        self.next_direction: Direction | None = None
 
 class Ghost(Entity):
     """A ghost: an entity with a name, a state and a respawn timer."""
