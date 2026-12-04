@@ -9,7 +9,13 @@ MIN_LEVELS = 10
 GHOST_NAMES = ("blinky", "pinky", "inky", "clyde")
 EDIBLE_DURATION = 7
 
+RESPAWN_DELAY = 5.0
+PINKY_AHEAD = 4
+CLYDE_DISTANCE = 8
 
+
+PLAYER_STEP = 0.12 
+GHOST_STEP = 0.20    
 
 class GamePhase(Enum):
     """Where the game currently is."""
@@ -38,9 +44,14 @@ class GameState:
         self.level: Level
         self.player: Player
         self.ghosts: List[Ghost]
+
         self.paused_at: float
         self.edible_until: float
         self.start_time: float
+
+        self.last_player_move: float
+        self.last_ghost_move: float
+
         self.new_game()
 
     def new_game(self) -> None:
@@ -64,29 +75,46 @@ class GameState:
             self.phase = GamePhase.PLAYING
             pause_duration = time.monotonic() - self.paused_at
             self.start_time += pause_duration
+
             if self.edible_until > 0.0:
                 self.edible_until += pause_duration
+
+            for ghost in self.ghosts:
+                if ghost.respawn_timer > 0.0:
+                    ghost.respawn_timer += pause_duration
+
+            self.last_player_move += pause_duration
+            self.last_ghost_move += pause_duration
             self.paused_at = 0.0
 
     def update(self) -> None:
         if self.phase is not GamePhase.PLAYING:
             return
 
-        elapsed = time.monotonic() - self.start_time
+        now = time.monotonic()
+        elapsed = now - self.start_time
         self.time_left = max(0.0, self.level.level_max_time - elapsed)
 
         if self.time_left <= 0.0:
             self.phase = GamePhase.GAME_OVER
             return
 
-        self._move_player()
-        self._eat_pacgum()
+        if now - self.last_player_move >= PLAYER_STEP:
+            self.last_player_move = now
+            self._move_player()
+            self._eat_pacgum()
+            self._eat_super_pacgum()
+            if self._collision_check():
+                return
+            self._check_level_clear()
+
         self._update_edible_timer()
-        self._eat_super_pacgum()
-        if self._collision_check():
-            return
-        self._check_level_clear()
-        self._ghosts_movement()
+
+        if now - self.last_ghost_move >= GHOST_STEP:
+            self.last_ghost_move = now
+            self._ghosts_movement()
+            self._collision_check()
+
 
     def _size_for(self, number: int) -> Tuple[int, int]:
         """Return (width, height) of a level; the last size is repeated."""
@@ -125,6 +153,8 @@ class GameState:
         self.level_number = number
         self.time_left = float(self.level.level_max_time)
         self.start_time = time.monotonic()
+        self.last_player_move = self.start_time
+        self.last_ghost_move = self.start_time
 
     def _move_player(self) -> None:
         cx = self.player.x
@@ -184,40 +214,33 @@ class GameState:
             self.phase = GamePhase.VICTORY
 
     def _collision_check(self) -> bool:
-
+        """Handle ghost-player collision and return True if the player died."""
         for ghost in self.ghosts:
-            if ghost.position == self.player.position:
-
-                # there is two cases if the collision with a ghost
-
-                # the ghost was in the CHASE case
-                if ghost.state == GhostState.CHASE:
-                    self.player.lives -= 1
-                    if self.player.lives <= 0:
-                        self.phase = GamePhase.GAME_OVER
-                        return True
-
-                    self.player.respawn()
-                    self.player.next_direction = None
-                    self.player.direction = Direction.LEFT
-                    self.edible_until = 0.0
-
-                    for ghost in self.ghosts:
-                        ghost.respawn()
-                        ghost.state = GhostState.CHASE
-
-                    return True
-                # the ghost was in the EDIBLE case
-                elif ghost.state is GhostState.EDIBLE:
-                    self.score += self.config["points_per_ghost"]
-                    ghost.state = GhostState.RESPAWNING
-        # return false direct after looping on the all
-        # ghosts positins if there no collision
+            if (ghost.position != self.player.position
+                    or ghost.state is GhostState.RESPAWNING):
+                continue
+            if ghost.state is GhostState.EDIBLE:
+                self.score += self.config["points_per_ghost"]
+                ghost.state = GhostState.RESPAWNING
+                continue
+            # CHASE: the player loses a life
+            self.player.lives -= 1
+            if self.player.lives <= 0:
+                self.phase = GamePhase.GAME_OVER
+                return True
+            self.player.respawn()
+            self.player.next_direction = None
+            self.player.direction = Direction.LEFT
+            self.edible_until = 0.0
+            for other in self.ghosts:
+                other.respawn()
+                other.state = GhostState.CHASE
+                other.respawn_timer = 0.0
+            return True
         return False
 
 
     def _next_direction(self, start: tuple[int, int], target: tuple[int, int])-> List[Direction] | None:
-        """the BFS helper to find the next move"""
 
         if start == target:
             return None
@@ -244,48 +267,80 @@ class GameState:
                             queue.append(((nx, ny), new_path))
                             visited.add((nx, ny))
         return None 
+    
+    def _chase_target(self, ghost: Ghost) -> Tuple[int, int]:
+        """Return the cell this ghost tries to reach while chasing."""
+        px, py = self.player.position
+        dx, dy, _ = self.player.direction.value
 
-    def _chase_target(self, ghost: Ghost)-> Tuple[int, int]:
-
-        if ghost.name == "blinky":
-            return self.player.position
-        
-        elif ghost.name == "pinky":
-            pass
+        if ghost.name == "pinky":
+            tx, ty = px + dx * PINKY_AHEAD, py + dy * PINKY_AHEAD
         elif ghost.name == "inky":
-            pass
+            tx, ty = px - dx * PINKY_AHEAD, py - dy * PINKY_AHEAD
         elif ghost.name == "clyde":
-            pass
+            distance = abs(ghost.x - px) + abs(ghost.y - py)
+            if distance > CLYDE_DISTANCE:
+                return px, py
+            return ghost.spawn
         else:
-            return self.player.position
+            return px, py  # blinky
 
+        if self.level.maze.is_walkable(tx, ty):
+            return tx, ty
+        return px, py
 
-    def _ghosts_movement(self)->None:
+    def _flee_direction(self, ghost: Ghost) -> Direction | None:
+        """Return the open move that gets the ghost farthest from the player."""
+        maze = self.level.maze
+        px, py = self.player.position
+        best: Direction | None = None
+        best_dist = -1
+
+        for direction in Direction:
+            dx, dy, side = direction.value
+            nx = ghost.x + dx
+            ny = ghost.y + dy
+            if not maze.is_open(ghost.x, ghost.y, side):
+                continue
+            if not maze.is_inside(nx, ny):
+                continue
+            dist = abs(nx - px) + abs(ny - py)
+            if dist > best_dist:
+                best_dist = dist
+                best = direction
+        return best
+
+    def _ghosts_movement(self) -> None:
+        """Move every ghost one cell, depending on its state"""
+
+        now = time.monotonic()
 
         for ghost in self.ghosts:
-            
-            if ghost.state == GhostState.CHASE:
+
+
+            if ghost.state is GhostState.CHASE:
                 target = self._chase_target(ghost)
                 path = self._next_direction(ghost.position, target)
-                if path:
-                    ghost.direction = path[0]
-                else:
-                    ghost.direction = None
+                ghost.direction = path[0] if path else None
 
-            elif ghost.state == GhostState.EDIBLE:
-                target = self._chase_target(ghost)
-                path = self._next_direction(ghost.position, target)
-                if path:
-                    ghost.direction = path[0]
-                else:
-                    ghost.direction = None
+            #run away from the player
+            elif ghost.state is GhostState.EDIBLE:
+                ghost.direction = self._flee_direction(ghost)
 
-            elif ghost.state == GhostState.RESPAWNING:
-                path = self._next_direction(ghost.position, ghost.spawn())
+            #BFS back to its corner wait RESPAWN_DELAY, then CHASE
+            elif ghost.state is GhostState.RESPAWNING:
+                path = self._next_direction(ghost.position, ghost.spawn)
                 if path:
+                    # still walking back to its corner
                     ghost.direction = path[0]
                 else:
+                    # arrived at the corner: wait, then come back to life
                     ghost.direction = None
+                    if ghost.respawn_timer == 0.0:
+                        ghost.respawn_timer = now + RESPAWN_DELAY
+                    elif now >= ghost.respawn_timer:
+                        ghost.respawn_timer = 0.0
+                        ghost.state = GhostState.CHASE
 
             if ghost.direction is not None:
                 dx, dy, _ = ghost.direction.value
