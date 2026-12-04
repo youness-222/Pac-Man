@@ -1,14 +1,14 @@
 """One level: the maze plus where everything starts."""
 
 import random
-from typing import List, Tuple
+from collections import deque
+from typing import Deque, List, Set, Tuple
 
+from game.pathing import DIRECTIONS, distances_from
 from maze.maze import Maze
 from maze.maze_loader import load_maze
 
 Cell = Tuple[int, int]
-
-
 
 
 class Level:
@@ -20,35 +20,41 @@ class Level:
         self.number = number
         self.time_limit = time_limit
         self.maze: Maze = load_maze(width, height, seed)
+        w, h = self.maze.width, self.maze.height
 
+        corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
         self.ghost_spawns: List[Cell] = [
-            (0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)
+            self._nearest_walkable(c) for c in corners
         ]
+        self.player_spawn: Cell = self._nearest_walkable((w // 2, h // 2))
 
-        cx, cy = width // 2, height // 2
-        candidates = [
-            (cx, cy), (cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)
-        ]
-        self.player_spawn: Cell = (0, 0)
-        for x, y in candidates:
+        reachable = set(distances_from(self.maze, self.player_spawn))
+        self.super_pacgums: List[Cell] = []
+        for cell in self.ghost_spawns:
+            if cell in reachable and cell != self.player_spawn:
+                if cell not in self.super_pacgums:
+                    self.super_pacgums.append(cell)
+        self.pacgums: List[Cell] = self._place_pacgums(
+            pacgum_count, reachable, random.Random(seed))
+
+    def _nearest_walkable(self, start: Cell) -> Cell:
+        """Return the closest walkable cell to start (BFS over the grid)."""
+        queue: Deque[Cell] = deque([start])
+        seen: Set[Cell] = {start}
+        while queue:
+            x, y = queue.popleft()
             if self.maze.is_walkable(x, y):
-                self.player_spawn = (x, y)
-                break
+                return x, y
+            for d in DIRECTIONS:
+                nxt = (x + d.dx, y + d.dy)
+                if nxt not in seen and self.maze.in_bounds(*nxt):
+                    seen.add(nxt)
+                    queue.append(nxt)
+        return start
 
-        self.super_pacgums: List[Cell] = self.ghost_spawns.copy()
-        self.pacgums: List[Cell] = self._place_pacgums(pacgum_count)
-
-    def _walkable_cells(self) -> List[Cell]:
-        """Return every walkable cell in the maze."""
-        cells: List[Cell] = []
-        for y in range(self.maze.height):
-            for x in range(self.maze.width):
-                if self.maze.is_walkable(x, y):
-                    cells.append((x, y))
-        return cells
-
-    def _place_pacgums(self, count: int) -> List[Cell]:
-        """Place pacgums randomly on free walkable cells."""
-        reserved = self.ghost_spawns + [self.player_spawn]
-        free = [c for c in self._walkable_cells() if c not in reserved]
-        return random.sample(free, min(count, len(free)))
+    def _place_pacgums(self, count: int, reachable: Set[Cell],
+                       rng: random.Random) -> List[Cell]:
+        """Place pacgums randomly on reachable, free corridor cells."""
+        reserved = set(self.ghost_spawns) | {self.player_spawn}
+        free = sorted(reachable - reserved)
+        return rng.sample(free, min(count, len(free)))

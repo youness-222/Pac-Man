@@ -1,24 +1,34 @@
+"""The single source of truth for the whole gameplay simulation."""
 
+import random
 from enum import Enum
-from collections import deque
-from typing import Any, Dict, List, Tuple, Optional
-import time
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-from game.entities import Direction, Ghost, Player, GhostState
+from game.entities import Direction, Ghost, GhostState, Player
 from game.level import Level
+from game.pathing import DIRECTIONS, can_step, distances_from
 from maze.maze import Maze
 
+Cell = Tuple[int, int]
 
 MIN_LEVELS = 10
+MAX_LIVES = 9
 GHOST_NAMES = ("blinky", "pinky", "inky", "clyde")
+# Chance that a ghost wanders randomly instead of chasing (variety).
+RANDOM_MOVE = {"blinky": 0.0, "pinky": 0.1, "inky": 0.25, "clyde": 0.4}
 
 PLAYER_MOVE_INTERVAL = 0.15
-GHOST_MOVE_INTERVAL = 1
+FAST_PLAYER_INTERVAL = 0.07
+GHOST_MOVE_INTERVAL = 0.50
+EDIBLE_MOVE_INTERVAL = 0.40
 GHOST_EDIBLE_DURATION = 7.0
-GHOST_RESPAWN_DURATION = 1.0
+GHOST_RESPAWN_DURATION = 5.0
+MAX_DELTA = 0.1
 
 
 class GamePhase(Enum):
+    """High level state of a running game."""
+
     PLAYING = "playing"
     PAUSED = "paused"
     GAME_OVER = "game_over"
@@ -26,417 +36,299 @@ class GamePhase(Enum):
 
 
 class GameState:
-    """The single source of truth for the entire gameplay simulation."""
+    """Everything that happens during a game, independent of rendering."""
 
-    def __init__(self, config: Dict[str, Any], maze: Maze) -> None:
+    def __init__(self, config: Dict[str, Any]) -> None:
+        """Create a game and start level 1."""
         self.config = config
-        self.maze = maze
-
         self.total_levels = max(MIN_LEVELS, len(config["level"]))
-
         self.score = 0
         self.phase = GamePhase.PLAYING
         self.level_number = 1
         self.time_left = 0.0
 
+        self.cheat_enabled = False
+        self.invincible = False
+        self.freeze_ghosts = False
+        self.fast_player = False
+
         self.level: Level
+        self.maze: Maze
         self.player: Player
         self.ghosts: List[Ghost]
 
         self._player_timer = 0.0
         self._edible_timer = 0.0
-        self._last_update = time.monotonic()
-
+        self._dist_cache: Optional[Tuple[Cell, Dict[Cell, int]]] = None
         self.new_game()
 
-    # ---------------------------------------------------------
-    # GAME INITIALIZATION
-    # ---------------------------------------------------------
+    # ---------------------------------------------------------------
+    # Initialisation
+    # ---------------------------------------------------------------
 
     def new_game(self) -> None:
+        """Reset score and cheats, then start level 1."""
         self.score = 0
         self.phase = GamePhase.PLAYING
+        self.cheat_enabled = False
+        self.invincible = False
+        self.freeze_ghosts = False
+        self.fast_player = False
         self._start_level(1, self.config["lives"])
 
     def _size_for(self, number: int) -> Tuple[int, int]:
+        """Return (width, height) of a level; the last size is reused."""
         sizes = self.config["level"]
         entry = sizes[min(number - 1, len(sizes) - 1)]
-
         return entry["width"], entry["height"]
 
     def _start_level(self, number: int, lives: int) -> None:
-
+        """Build a level. Level 1 uses the fixed seed, others are random."""
         width, height = self._size_for(number)
-
-        seed = self.config["seed"] if number == 1 else 0
-
-        self.level = Level(
-            number,
-            width,
-            height,
-            seed,
-            self.config["pacgum"],
-            self.config["level_max_time"]
-        )
-
-        self.maze = self.level.maze
-
-        px, py = self.level.player_spawn
-
-        self.player = Player(px, py, lives)
-
-        self.ghosts = [
-            Ghost(gx, gy, name)
-            for (gx, gy), name in zip(
-                self.level.ghost_spawns,
-                GHOST_NAMES
-            )
-        ]
-
-        for ghost in self.ghosts:
-            ghost._move_timer = 0.0
-
+        seed = (self.config["seed"] if number == 1
+                else random.randrange(1, 1000000))
+        level = Level(number, width, height, seed, self.config["pacgum"],
+                      self.config["level_max_time"])
+        self.level = level
+        self.maze = level.maze
         self.level_number = number
-        self.time_left = float(self.level.time_limit)
-
+        self.player = Player(*level.player_spawn, lives)
+        self.ghosts = [Ghost(gx, gy, name) for (gx, gy), name
+                       in zip(level.ghost_spawns, GHOST_NAMES)]
+        self.time_left = float(level.time_limit)
         self._player_timer = 0.0
         self._edible_timer = 0.0
-        self._last_update = time.monotonic()
+        self._dist_cache = None
 
-    # ---------------------------------------------------------
-    # PLAYER INPUT
-    # ---------------------------------------------------------
+    # ---------------------------------------------------------------
+    # Player input and cheats
+    # ---------------------------------------------------------------
 
     def set_direction(self, direction: Direction) -> None:
+        """Remember the direction the player wants to take."""
         if self.phase is GamePhase.PLAYING:
             self.player.next_direction = direction
 
     def toggle_pause(self) -> None:
-
+        """Pause or resume the game."""
         if self.phase is GamePhase.PLAYING:
             self.phase = GamePhase.PAUSED
-
         elif self.phase is GamePhase.PAUSED:
             self.phase = GamePhase.PLAYING
-            self._last_update = time.monotonic()
 
-    # ---------------------------------------------------------
-    # MAIN UPDATE
-    # ---------------------------------------------------------
+    def toggle_cheat(self) -> None:
+        """Turn the cheat mode on or off (off clears every cheat)."""
+        self.cheat_enabled = not self.cheat_enabled
+        if not self.cheat_enabled:
+            self.invincible = False
+            self.freeze_ghosts = False
+            self.fast_player = False
 
-    def update(self, delta_time: Optional[float] = None) -> None:
-        """Update every gameplay system.
+    def cheat_command(self, command: str) -> None:
+        """Run one cheat: invincible, freeze, fast, life or skip."""
+        if not self.cheat_enabled or self.phase is not GamePhase.PLAYING:
+            return
+        if command == "invincible":
+            self.invincible = not self.invincible
+        elif command == "freeze":
+            self.freeze_ghosts = not self.freeze_ghosts
+        elif command == "fast":
+            self.fast_player = not self.fast_player
+        elif command == "life":
+            self.player.lives = min(MAX_LIVES, self.player.lives + 1)
+        elif command == "skip":
+            self.level.pacgums.clear()
+            self._check_level_completion()
 
-        Called continuously by the application loop.
-        """
+    # ---------------------------------------------------------------
+    # Main update
+    # ---------------------------------------------------------------
 
+    def update(self, delta_time: float) -> None:
+        """Advance the simulation by delta_time seconds."""
         if self.phase is not GamePhase.PLAYING:
             return
+        dt = min(max(delta_time, 0.0), MAX_DELTA)
 
-        now = time.monotonic()
-
-        if delta_time is None:
-            delta_time = now - self._last_update
-
-        self._last_update = now
-
-        # Prevent large updates after a lag spike.
-        delta_time = min(max(delta_time, 0.0), 0.1)
-
-        # 1. Update timer.
-        self.time_left = max(0.0, self.time_left - delta_time)
-
+        self.time_left = max(0.0, self.time_left - dt)
         if self.time_left <= 0:
             self.phase = GamePhase.GAME_OVER
             return
 
-        # 2. Update power-up timer.
-        if self._edible_timer > 0:
-            self._edible_timer = max(
-                0.0,
-                self._edible_timer - delta_time
-            )
-
-            if self._edible_timer == 0:
-                for ghost in self.ghosts:
-                    if ghost.state == GhostState.EDIBLE:
-                        ghost.state = GhostState.CHASE
-
-        # 3. Update player movement.
-        self._player_timer += delta_time
-
-        if self._player_timer >= PLAYER_MOVE_INTERVAL:
-            self._player_timer -= PLAYER_MOVE_INTERVAL
-            self._move_player()
-
-        # 4. Detect collisions immediately after player movement.
+        self._update_edible_timer(dt)
+        self._update_player(dt)
         self._check_collisions()
-
         if self.phase is not GamePhase.PLAYING:
             return
 
-        # 5. Collect pellets.
         self._collect_pellets()
+        if self._check_level_completion():
+            return
 
-        # 6. Update every ghost.
         for ghost in self.ghosts:
-            self._update_ghost(ghost, delta_time)
-
-        # 7. Detect collisions after ghost movement.
+            self._update_ghost(ghost, dt)
         self._check_collisions()
 
-    # ---------------------------------------------------------
-    # MOVEMENT HELPERS
-    # ---------------------------------------------------------
+    def _update_edible_timer(self, dt: float) -> None:
+        """Count down the power-pellet effect."""
+        if self._edible_timer <= 0:
+            return
+        self._edible_timer = max(0.0, self._edible_timer - dt)
+        if self._edible_timer == 0:
+            for ghost in self.ghosts:
+                if ghost.state is GhostState.EDIBLE:
+                    ghost.state = GhostState.CHASE
 
-    def _can_move(self, entity, direction: Direction) -> bool:
+    def move_interval(self, entity: Union[Player, Ghost]) -> float:
+        """Seconds an entity takes per cell (used to animate the view)."""
+        if isinstance(entity, Player):
+            return (FAST_PLAYER_INTERVAL if self.fast_player
+                    else PLAYER_MOVE_INTERVAL)
+        return (EDIBLE_MOVE_INTERVAL if entity.state is GhostState.EDIBLE
+                else GHOST_MOVE_INTERVAL)
 
-        nx = entity.x + direction.dx
-        ny = entity.y + direction.dy
+    # ---------------------------------------------------------------
+    # Player movement
+    # ---------------------------------------------------------------
 
-        return (
-            self.maze.in_bounds(nx, ny)
-            and self.maze.is_walkable(nx, ny)
-            and not self.maze.has_wall(
-                entity.x,
-                entity.y,
-                direction.wall
-            )
-        )
+    def _update_player(self, dt: float) -> None:
+        """Move the player one cell per interval."""
+        interval = (FAST_PLAYER_INTERVAL if self.fast_player
+                    else PLAYER_MOVE_INTERVAL)
+        self._player_timer += dt
+        while self._player_timer >= interval:
+            self._player_timer -= interval
+            self._move_player()
 
     def _move_player(self) -> None:
-
+        """Turn if the requested direction is free, then keep moving."""
         player = self.player
+        wanted = player.next_direction
+        if wanted is not None and can_step(self.maze, player.x, player.y,
+                                           wanted):
+            player.direction = wanted
+        if can_step(self.maze, player.x, player.y, player.direction):
+            player.move(player.direction)
 
-        # First try the requested direction.
-        if player.next_direction is not None:
+    # ---------------------------------------------------------------
+    # Ghosts
+    # ---------------------------------------------------------------
 
-            if self._can_move(player, player.next_direction):
-                player.direction = player.next_direction
+    def _distances_to_player(self) -> Dict[Cell, int]:
+        """Walking distance from the player to every cell (cached)."""
+        pos = self.player.position
+        if self._dist_cache is None or self._dist_cache[0] != pos:
+            self._dist_cache = (pos, distances_from(self.maze, pos))
+        return self._dist_cache[1]
 
-        # Continue moving in the current direction.
-        if self._can_move(player, player.direction):
-
-            player.x += player.direction.dx
-            player.y += player.direction.dy
-
-    # ---------------------------------------------------------
-    # GHOST PATHFINDING
-    # ---------------------------------------------------------
-
-    def _get_valid_neighbors(self, x: int, y: int):
-
-        directions = (
-            Direction.UP,
-            Direction.RIGHT,
-            Direction.DOWN,
-            Direction.LEFT
-        )
-
-        for direction in directions:
-
-            nx = x + direction.dx
-            ny = y + direction.dy
-
-            if (
-                self.maze.in_bounds(nx, ny)
-                and self.maze.is_walkable(nx, ny)
-                and not self.maze.has_wall(x, y, direction.wall)
-            ):
-                yield nx, ny, direction
-
-    def _find_chase_direction(self, ghost):
-
-        start = ghost.position
-        target = self.player.position
-
-        if start == target:
+    def _choose_direction(self, ghost: Ghost) -> Optional[Direction]:
+        """Chase the player (BFS) or flee from him when edible."""
+        options = [d for d in DIRECTIONS
+                   if can_step(self.maze, ghost.x, ghost.y, d)]
+        if not options:
             return None
+        edible = ghost.state is GhostState.EDIBLE
+        if not edible and random.random() < RANDOM_MOVE[ghost.name]:
+            return random.choice(options)
+        dist = self._distances_to_player()
+        scored = [(dist[(ghost.x + d.dx, ghost.y + d.dy)], d)
+                  for d in options if (ghost.x + d.dx, ghost.y + d.dy)
+                  in dist]
+        if not scored:
+            return random.choice(options)
+        best = max(s for s, _ in scored) if edible else min(
+            s for s, _ in scored)
+        return random.choice([d for s, d in scored if s == best])
 
-        queue = deque([start])
-
-        first_direction = {
-            start: None
-        }
-
-        while queue:
-
-            x, y = queue.popleft()
-
-            for nx, ny, direction in self._get_valid_neighbors(x, y):
-
-                next_position = (nx, ny)
-
-                if next_position in first_direction:
-                    continue
-
-                if (x, y) == start:
-                    first_direction[next_position] = direction
-                else:
-                    first_direction[next_position] = (
-                        first_direction[(x, y)]
-                    )
-
-                if next_position == target:
-                    return first_direction[next_position]
-
-                queue.append(next_position)
-
-        return None
-
-    # ---------------------------------------------------------
-    # GHOST MOVEMENT
-    # ---------------------------------------------------------
-
-    def _update_ghost(self, ghost, delta_time):
-
-        # A ghost that was eaten waits before returning.
-        if ghost.state == GhostState.RESPAWNING:
-
-            ghost.respawn_timer -= delta_time
-
+    def _update_ghost(self, ghost: Ghost, dt: float) -> None:
+        """Handle the respawn timer and the movement of one ghost."""
+        if ghost.state is GhostState.RESPAWNING:
+            ghost.respawn_timer -= dt
             if ghost.respawn_timer <= 0:
-                ghost.respawn()
                 ghost.state = GhostState.CHASE
-                ghost._move_timer = 0.0
-
+                ghost.move_timer = 0.0
             return
-
-        ghost._move_timer += delta_time
-
-        if ghost._move_timer < GHOST_MOVE_INTERVAL:
+        if self.freeze_ghosts:
             return
-
-        ghost._move_timer -= GHOST_MOVE_INTERVAL
-
-        direction = self._find_chase_direction(ghost)
-
-        if direction is None:
+        interval = (EDIBLE_MOVE_INTERVAL if ghost.state is GhostState.EDIBLE
+                    else GHOST_MOVE_INTERVAL)
+        ghost.move_timer += dt
+        if ghost.move_timer < interval:
             return
+        ghost.move_timer -= interval
+        direction = self._choose_direction(ghost)
+        if direction is not None:
+            ghost.move(direction)
 
-        if not self._can_move(ghost, direction):
-            return
+    # ---------------------------------------------------------------
+    # Pellets, collisions, lives, levels
+    # ---------------------------------------------------------------
 
-        ghost.x += direction.dx
-        ghost.y += direction.dy
-        ghost.direction = direction
-
-    # ---------------------------------------------------------
-    # PELLET COLLECTION
-    # ---------------------------------------------------------
-
-    def _collect_pellets(self):
-
+    def _collect_pellets(self) -> None:
+        """Eat the pellet under the player, if any."""
         position = self.player.position
-
         if position in self.level.pacgums:
-
             self.level.pacgums.remove(position)
-
             self.score += self.config["points_per_pacgum"]
-
         if position in self.level.super_pacgums:
-
             self.level.super_pacgums.remove(position)
-
             self.score += self.config["points_per_super_pacgum"]
-
             self._edible_timer = GHOST_EDIBLE_DURATION
-
             for ghost in self.ghosts:
-                if ghost.state == GhostState.CHASE:
+                if ghost.state is GhostState.CHASE:
                     ghost.state = GhostState.EDIBLE
 
-    # ---------------------------------------------------------
-    # COLLISIONS AND LIVES
-    # ---------------------------------------------------------
-
-    def _check_collisions(self):
-
+    def _check_collisions(self) -> None:
+        """Detect player/ghost contact, including swapping cells."""
+        player = self.player
         for ghost in self.ghosts:
-
-            # Same cell means collision.
-            if ghost.position != self.player.position:
+            if ghost.state is GhostState.RESPAWNING:
                 continue
-
-            if ghost.state == GhostState.EDIBLE:
-
+            same = ghost.position == player.position
+            swapped = (ghost.position == player.prev
+                       and ghost.prev == player.position)
+            if not (same or swapped):
+                continue
+            if ghost.state is GhostState.EDIBLE:
                 self.score += self.config["points_per_ghost"]
-
+                ghost.respawn()
                 ghost.state = GhostState.RESPAWNING
                 ghost.respawn_timer = GHOST_RESPAWN_DURATION
-
-                continue
-
-            if ghost.state == GhostState.CHASE:
-
+            elif not self.invincible:
                 self._lose_life()
                 return
 
-    def _lose_life(self):
-
+    def _lose_life(self) -> None:
+        """Remove a life; respawn everyone or end the game."""
         self.player.lives -= 1
-
         if self.player.lives <= 0:
-
             self.player.lives = 0
             self.phase = GamePhase.GAME_OVER
-
             return
-
-        # Respawn Pac-Man.
         self.player.respawn()
-
         self.player.direction = Direction.LEFT
         self.player.next_direction = None
-
-        # Reset ghosts.
         for ghost in self.ghosts:
-
             ghost.respawn()
             ghost.state = GhostState.CHASE
             ghost.respawn_timer = 0.0
-            ghost._move_timer = 0.0
-
+            ghost.move_timer = 0.0
         self._player_timer = 0.0
         self._edible_timer = 0.0
 
-    # ---------------------------------------------------------
-    # LEVEL PROGRESSION
-    # ---------------------------------------------------------
+    def _check_level_completion(self) -> bool:
+        """Go to the next level when every pacgum is eaten.
 
-    def _check_level_completion(self):
-
-        if self.level.pacgums or self.level.super_pacgums:
-            return
-
+        Returns True when the level changed or the game ended.
+        """
+        if self.level.pacgums:
+            return False
         if self.level_number >= self.total_levels:
-
             self.phase = GamePhase.VICTORY
-            return
-
-        remaining_lives = self.player.lives
-
-        self._start_level(
-            self.level_number + 1,
-            remaining_lives
-        )
-
-    # =========================================================
-    # NEW GAMEPLAY SYSTEMS
-    # =========================================================
-    # The following systems are now controlled by GameState:
-    #
-    # 1. Ghost BFS pathfinding.
-    # 2. Independent ghost movement timers.
-    # 3. Player / ghost collision detection.
-    # 4. Life deduction and player respawning.
-    # 5. Ghost eating and respawning.
-    # 6. Super-pellet power duration.
-    # 7. Automatic game-over detection.
-    # 8. Pellet collection and scoring.
-    # 9. Automatic level progression.
-    # 10. Centralized game timer.
-    #
-    # The rendering layer must never modify these systems.
-    # =========================================================
+            return True
+        try:
+            self._start_level(self.level_number + 1, self.player.lives)
+        except Exception as err:
+            print(f"[game] Cannot build next level: {err}")
+            self.phase = GamePhase.VICTORY
+        return True

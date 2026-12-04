@@ -1,142 +1,73 @@
+"""Draw bitmap-font text directly into an MLX image."""
+
 import json
 import os
+from typing import Any, Dict, List, Tuple
+
+from .draw_tools import Color, MlxImage, fill_rect
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FONT_PATH = os.path.join(BASE_DIR, "font.json")
 
-def load_font(path):
+
+def load_font(path: str) -> Dict[str, Any]:
+    """Load the bitmap font description."""
     with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data: Dict[str, Any] = json.load(f)
+    return data
+
 
 _font_data = load_font(FONT_PATH)
-FONT = _font_data["glyphs"]
-GLYPH_HEIGHT = _font_data["height"]
-LETTER_SPACING = _font_data["letter_spacing"]
-SPACE_WIDTH = _font_data["space_width"]
+FONT: Dict[str, List[str]] = _font_data["glyphs"]
+GLYPH_HEIGHT: int = _font_data["height"]
+LETTER_SPACING: int = _font_data["letter_spacing"]
+SPACE_WIDTH: int = _font_data["space_width"]
 
 
+def get_glyph(char: str) -> List[str]:
+    """Bitmap of a character (single-case font). Empty if unknown."""
+    return FONT.get(char) or FONT.get(char.upper()) or []
 
-def load_font(path):
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
 
-
-def get_glyph(char):
-    """Bitmap for a character. The font is single-case, so 'a' uses 'A'."""
-    return FONT.get(char) or FONT.get(char.upper())
-
-def glyph_width(char):
+def glyph_width(char: str) -> int:
+    """Width of one glyph in font pixels."""
     bitmap = get_glyph(char)
     return len(bitmap[0]) if bitmap else SPACE_WIDTH
 
-def text_width(text, scale=1):
-    """Pixel width of a single line of text (for centering / right-aligning)."""
+
+def text_width(text: str, scale: int = 1) -> int:
+    """Pixel width of one line of text."""
     if not text:
         return 0
-    columns = sum(glyph_width(c) for c in text) + LETTER_SPACING * (len(text) - 1)
+    columns = (sum(glyph_width(c) for c in text)
+               + LETTER_SPACING * (len(text) - 1))
     return columns * scale
 
-def text_height(scale=1):
+
+def text_height(scale: int = 1) -> int:
+    """Pixel height of one line of text."""
     return GLYPH_HEIGHT * scale
 
-def draw_text(screen, x, y, text, color, scale=3):
-    """Draw text with the bitmap font. '\\n' starts a new line."""
-    cursor_x = x
-    line_height = (GLYPH_HEIGHT + LETTER_SPACING) * scale
 
-    for char in text:
-        if char == "\n":
-            cursor_x = x
-            y += line_height
-            continue
-
-        bitmap = get_glyph(char)
-        if bitmap is None:
-            cursor_x += (SPACE_WIDTH + LETTER_SPACING) * scale
-            continue
-
-        for row, line in enumerate(bitmap):
-            col = 0
-            while col < len(line):
-                if line[col] == "1":
-                    # merge consecutive pixels into one rectangle
-                    start = col
-                    while col < len(line) and line[col] == "1":
-                        col += 1
-                    screen.fill(
-                        color,
-                        (
-                            cursor_x + start * scale,
-                            y + row * scale,
-                            (col - start) * scale,
-                            scale,
-                        ),
-                    )
-                else:
-                    col += 1
-
-        cursor_x += (len(bitmap[0]) + LETTER_SPACING) * scale
+def draw_text(dst: MlxImage, x: int, y: int, text: str,
+              color: Color, scale: int = 3) -> None:
+    """Draw bitmap-font text directly; '\\n' starts a new line."""
+    line_height = GLYPH_HEIGHT + LETTER_SPACING
+    for line_number, line in enumerate(text.split("\n")):
+        cursor_x = x
+        for char in line:
+            bitmap = get_glyph(char)
+            for row, bits in enumerate(bitmap):
+                for column, bit in enumerate(bits):
+                    if bit == "1":
+                        fill_rect(dst, cursor_x + column * scale,
+                                  y + (line_number * line_height + row) * scale,
+                                  scale, scale, color)
+            cursor_x += (glyph_width(char) + LETTER_SPACING) * scale
 
 
-def _draw_centered_text(screen, text, y, font, color=(255, 255, 255)):
-    """Draw text horizontally centered on the screen."""
-    surface = font.render(str(text), True, color)
-    rect = surface.get_rect(center=(screen.get_width() // 2, y))
-    screen.blit(surface, rect)
-
-
-def _load_scores(input_json):
-    """Load and sort saved high scores."""
-    filename = input_json.get("highscore_filename", "highscore.json")
-
-    if not os.path.exists(filename):
-        return []
-
-    try:
-        with open(filename, "r", encoding="utf-8") as file:
-            data = json.load(file)
-
-        if isinstance(data, dict):
-            data = data.get("scores", data.get("high_scores", []))
-
-        if not isinstance(data, list):
-            return []
-
-        scores = []
-
-        for entry in data:
-            if not isinstance(entry, dict):
-                continue
-
-            try:
-                scores.append({
-                    "name": str(entry.get("name", "PLAYER"))[:10],
-                    "score": int(entry.get("score", 0))
-                })
-            except (ValueError, TypeError):
-                continue
-
-        return sorted(scores, key=lambda item: item["score"], reverse=True)
-
-    except (OSError, json.JSONDecodeError):
-        return []
-
-
-def _menu_screen_events():
-    """
-    Handle events for secondary menu screens.
-
-    Returns False when the application should quit.
-    """
-    for event in pygame.event.get():
-        if event.type == pygame.QUIT:
-            return False
-
-        if event.type == pygame.KEYDOWN:
-            if event.key in (pygame.K_ESCAPE, pygame.K_RETURN):
-                return True
-
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            return True
-
-    return None
+def draw_centered(dst: MlxImage, cx: int, y: int, text: str,
+                  color: Color, scale: int = 3) -> None:
+    """Draw text horizontally centred on x = cx."""
+    draw_text(dst, cx - text_width(text, scale) // 2, y, text, color,
+              scale)

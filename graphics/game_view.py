@@ -1,36 +1,50 @@
-"""Draws one frame of the running game from a GameState (read only)."""
+"""Draw one frame of the running game from GameState (read-only)."""
 
-from typing import Dict, List, Tuple
+import time
+from typing import Dict, List, Tuple, Union
 
-import pygame
-
+from game.entities import Ghost, Player
 from game.game_state import GamePhase, GameState
-from .draw_tools import HEIGHT, WIDTH, draw_image
+from .draw_tools import HEIGHT, WIDTH, MlxImage, draw_image, fill_rect
 from .hud import HUD_HEIGHT, draw_hud
 from .maze_drawing import build_maze_view, draw_maze
 from .sprites import build_ghost_sprites, build_pacman_sprites, build_pellet
-from .text_rendering import draw_text, text_width
+from .text_rendering import draw_centered
 
 Cell = Tuple[int, int]
 
 PELLET_COLOR = (255, 184, 174)
 SUPER_COLOR = (255, 255, 255)
 TITLE_COLOR = (254, 229, 20)
-OVERLAYS: Dict[GamePhase, Tuple[str, str]] = {
-    GamePhase.PAUSED: ("PAUSED", "P TO RESUME"),
-    GamePhase.GAME_OVER: ("GAME OVER", "PRESS ANY KEY"),
-    GamePhase.VICTORY: ("VICTORY", "PRESS ANY KEY"),
-}
+WHITE = (255, 255, 255)
+GRAY = (170, 170, 170)
+PANEL_W = 900
+PANEL_H = 340
+PAUSE_ITEMS = ("RESUME", "MAIN MENU")
+
+
+class Track:
+    """One entity sliding from cell `src` to cell `dst`."""
+
+    def __init__(self, src: Cell, dst: Cell, start: float) -> None:
+        """Store the cells and the start time."""
+        self.src = src
+        self.dst = dst
+        self.start = start
 
 
 class GameView:
-    """Everything graphical about a game: maze image, sprites, animation."""
+    """Everything graphical about a game: maze image, sprites, overlays."""
 
     def __init__(self, game_state: GameState) -> None:
+        """Prepare sprite pixel grids and the current level layout."""
+        self.pause_choice = 0
+        self._tracks: Dict[str, Track] = {}
         self._bind(game_state)
 
     def _bind(self, game_state: GameState) -> None:
-        """(Re)build the maze image and sprites for the current level."""
+        """Prepare sprites for the current level."""
+        self._tracks = {}
         self.level = game_state.level
         self.maze_view = build_maze_view(self.level.maze, HUD_HEIGHT)
         cell, wall = self.maze_view.cell, self.maze_view.wall
@@ -42,27 +56,39 @@ class GameView:
         self.begin_step(game_state)
 
     def begin_step(self, game_state: GameState) -> None:
-        """Call just BEFORE game_state.update(): remember where everyone was."""
+        """Call just BEFORE game_state.update(): remember positions."""
         self.prev_player: Cell = game_state.player.position
-        self.prev_ghosts: List[Cell] = [g.position for g in game_state.ghosts]
+        self.prev_ghosts: List[Cell] = [g.position
+                                        for g in game_state.ghosts]
 
-    # ---- helpers ----------------------------------------------------------
-
-    def _between(self, prev: Cell, curr: Cell, t: float) -> Tuple[int, int]:
-        """Pixel position t (0..1) of the way from cell prev to cell curr."""
+    def _between(self, prev: Cell, curr: Cell,
+                 t: float) -> Tuple[int, int]:
+        """Pixel position t (0..1) of the way from cell prev to curr."""
         x0, y0 = self.maze_view.cell_center(*prev)
         x1, y1 = self.maze_view.cell_center(*curr)
         return int(x0 + (x1 - x0) * t), int(y0 + (y1 - y0) * t)
 
-    @staticmethod
-    def _blit_centered(screen: pygame.Surface, sprite: dict,
+    def _slide(self, key: str, entity: Union[Player, Ghost],
+               game_state: GameState, now: float) -> Tuple[int, int]:
+        """Pixel position of an entity, sliding between its two cells."""
+        cell = entity.position
+        track = self._tracks.get(key)
+        interval = game_state.move_interval(entity)
+        if track is None or track.dst != cell:
+            old = track.dst if track else cell
+            near = abs(old[0] - cell[0]) + abs(old[1] - cell[1]) == 1
+            track = Track(old if near else cell, cell, now)
+            self._tracks[key] = track
+        t = min(1.0, (now - track.start) / interval)
+        return self._between(track.src, track.dst, t)
+
+    def _blit_centered(self, screen: MlxImage, sprite: Image,
                        cx: int, cy: int) -> None:
+        """Draw a sprite centred on a pixel."""
         draw_image(screen, sprite, cx - sprite["w"] // 2,
                    cy - sprite["h"] // 2)
 
-    # ---- drawing ----------------------------------------------------------
-
-    def draw(self, screen: pygame.Surface, game_state: GameState,
+    def draw(self, screen: MlxImage, game_state: GameState,
              tick: int, progress: float) -> None:
         """Draw the whole frame, back to front."""
         if game_state.level is not self.level:       # a new level started
@@ -74,34 +100,67 @@ class GameView:
         draw_hud(screen, game_state)
         self._draw_overlay(screen, game_state)
 
-    def _draw_pellets(self, screen, game_state, tick) -> None:
+    def _draw_pellets(self, screen: MlxImage,
+                      game_state: GameState, tick: int) -> None:
+        """Draw pacgums and the blinking super pacgums."""
         for cell in game_state.level.pacgums:
             cx, cy = self.maze_view.cell_center(*cell)
             self._blit_centered(screen, self.pellet, cx, cy)
-        if (tick // 20) % 2 == 0:                    # super pellets blink
+        if (tick // 20) % 2 == 0:
             for cell in game_state.level.super_pacgums:
                 cx, cy = self.maze_view.cell_center(*cell)
                 self._blit_centered(screen, self.super_pellet, cx, cy)
 
-    def _draw_ghosts(self, screen, game_state, progress) -> None:
-        for ghost, prev in zip(game_state.ghosts, self.prev_ghosts):
+    def _draw_ghosts(self, screen: MlxImage, game_state: GameState,
+                     progress: float) -> None:
+        """Draw the four ghosts in their current state."""
+        now = time.monotonic()
+        for ghost in game_state.ghosts:
             sprite = self.ghosts[ghost.name][ghost.state]
-            cx, cy = self._between(prev, ghost.position, progress)
+            cx, cy = self._slide(ghost.name, ghost, game_state, now)
             self._blit_centered(screen, sprite, cx, cy)
 
-    def _draw_player(self, screen, game_state, tick, progress) -> None:
+    def _draw_player(self, screen: MlxImage, game_state: GameState,
+                     tick: int, progress: float) -> None:
+        """Draw Pac-Man facing his direction."""
         player = game_state.player
         frame = self.pacman[player.direction][(tick // 6) % 2]
-        cx, cy = self._between(self.prev_player, player.position, progress)
+        cx, cy = self._slide("player", player, game_state,
+                             time.monotonic())
         self._blit_centered(screen, frame, cx, cy)
 
-    def _draw_overlay(self, screen, game_state) -> None:
-        texts = OVERLAYS.get(game_state.phase)
-        if texts is None:
+    def _draw_overlay(self, screen: MlxImage,
+                      game_state: GameState) -> None:
+        """Draw the pause menu or the game-over / victory panel."""
+        phase = game_state.phase
+        if phase is GamePhase.PLAYING:
             return
-        title, hint = texts
-        mid = HEIGHT // 2
-        screen.fill((0, 0, 0), (0, mid - 100, WIDTH, 170))
-        for text, y, scale in ((title, mid - 80, 8), (hint, mid + 20, 3)):
-            x = (WIDTH - text_width(text, scale)) // 2
-            draw_text(screen, x, y, text, TITLE_COLOR, scale)
+        cx = WIDTH // 2
+        px, py = (WIDTH - PANEL_W) // 2, (HEIGHT - PANEL_H) // 2
+        fill_rect(screen, px, py, PANEL_W, PANEL_H, (0, 0, 0))
+        top = py + 30
+        score = f"FINAL SCORE {game_state.score}"
+
+        if phase is GamePhase.PAUSED:
+            draw_centered(screen, cx, top, "PAUSED", TITLE_COLOR, 8)
+            for i, label in enumerate(PAUSE_ITEMS):
+                selected = i == self.pause_choice
+                color = TITLE_COLOR if selected else WHITE
+                y = top + 130 + i * 70
+                draw_centered(screen, cx, y, label, color, 4)
+                if selected:
+                    draw_centered(screen, cx - 190, y, ">", color, 4)
+            draw_centered(screen, cx, top + 270,
+                          "UP DOWN + ENTER     P TO RESUME", GRAY, 2)
+        elif phase is GamePhase.GAME_OVER:
+            draw_centered(screen, cx, top, "GAME OVER", TITLE_COLOR, 8)
+            draw_centered(screen, cx, top + 130, score, WHITE, 4)
+            draw_centered(screen, cx, top + 240,
+                          "PRESS ENTER TO SAVE YOUR SCORE", GRAY, 2)
+        else:
+            draw_centered(screen, cx, top, "VICTORY", TITLE_COLOR, 8)
+            draw_centered(screen, cx, top + 110, "CONGRATULATIONS!",
+                          WHITE, 4)
+            draw_centered(screen, cx, top + 170, score, WHITE, 4)
+            draw_centered(screen, cx, top + 250,
+                          "PRESS ENTER TO SAVE YOUR SCORE", GRAY, 2)

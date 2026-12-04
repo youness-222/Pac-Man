@@ -1,6 +1,11 @@
+"""Entities: move directions, the player and the ghosts."""
+
 from enum import Enum
-from typing import Tuple
+from typing import Optional, Tuple
+
 from maze.maze import EAST, NORTH, SOUTH, WEST
+
+Cell = Tuple[int, int]
 
 
 class Direction(Enum):
@@ -18,32 +23,42 @@ class Direction(Enum):
         self.wall = wall
 
 
-class Entity:   
-    """Base class for the player and the ghosts: a cell and a facing."""
-
-    def __init__(self, x: int, y: int, direction: Direction = Direction.LEFT) -> None:
-        """Place the entity on cell (x, y), which is also its spawn cell."""
-        self.x = x
-        self.y = y
-        self.direction = direction
-        self._spawn = (x, y)
-
-    @property
-    def position(self) -> Tuple[int, int]:
-        """Return the current cell as an (x, y) pair."""
-        return self.x, self.y
-
-    def respawn(self) -> None:
-        """Put the entity back on its spawn cell."""
-        self.x, self.y = self._spawn
-
-
 class GhostState(Enum):
     """What a ghost is currently doing."""
 
     CHASE = "chase"
     EDIBLE = "edible"
     RESPAWNING = "respawning"
+
+
+class Entity:
+    """Base class for the player and the ghosts: a cell and a facing."""
+
+    def __init__(self, x: int, y: int,
+                 direction: Direction = Direction.LEFT) -> None:
+        """Place the entity on cell (x, y), which is also its spawn cell."""
+        self.x = x
+        self.y = y
+        self.direction = direction
+        self._spawn: Cell = (x, y)
+        self.prev: Cell = (x, y)
+
+    @property
+    def position(self) -> Cell:
+        """Return the current cell as an (x, y) pair."""
+        return self.x, self.y
+
+    def move(self, direction: Direction) -> None:
+        """Step one cell in a direction, remembering the old cell."""
+        self.prev = (self.x, self.y)
+        self.x += direction.dx
+        self.y += direction.dy
+        self.direction = direction
+
+    def respawn(self) -> None:
+        """Put the entity back on its spawn cell."""
+        self.x, self.y = self._spawn
+        self.prev = self._spawn
 
 
 class Player(Entity):
@@ -57,7 +72,7 @@ class Player(Entity):
 
 
 class Ghost(Entity):
-    """A ghost: an entity with a name, a state and a respawn timer."""
+    """A ghost: an entity with a name, a state and timers."""
 
     def __init__(self, x: int, y: int, name: str) -> None:
         """Place the ghost on its home corner, chasing."""
@@ -65,3 +80,4 @@ class Ghost(Entity):
         self.name = name
         self.state = GhostState.CHASE
         self.respawn_timer = 0.0
+        self.move_timer = 0.0
