@@ -1,11 +1,12 @@
-"""Draw one frame of the running game from GameState (read-only)."""
+"""Draws one frame of the running game from a GameState (read only)."""
 
 import time
 from typing import Dict, List, Tuple, Union
 
 from game.entities import Ghost, Player
 from game.game_state import GamePhase, GameState
-from .draw_tools import HEIGHT, WIDTH, MlxImage, draw_image, fill_rect
+from .draw_tools import (HEIGHT, WIDTH, Image, MlxImage, blit, clear_image,
+                         draw_image, new_image, release_sprite)
 from .hud import HUD_HEIGHT, draw_hud
 from .maze_drawing import build_maze_view, draw_maze
 from .sprites import build_ghost_sprites, build_pacman_sprites, build_pellet
@@ -37,13 +38,17 @@ class GameView:
     """Everything graphical about a game: maze image, sprites, overlays."""
 
     def __init__(self, game_state: GameState) -> None:
-        """Prepare sprite pixel grids and the current level layout."""
+        """Build the images for the first level."""
         self.pause_choice = 0
+        self._panel = new_image(PANEL_W, PANEL_H)    # opaque black panel
+        clear_image(self._panel, (0, 0, 0))
+        self._sprites: List[Image] = []
         self._tracks: Dict[str, Track] = {}
         self._bind(game_state)
 
     def _bind(self, game_state: GameState) -> None:
-        """Prepare sprites for the current level."""
+        """(Re)build the maze image and sprites for the current level."""
+        self._release_level()
         self._tracks = {}
         self.level = game_state.level
         self.maze_view = build_maze_view(self.level.maze, HUD_HEIGHT)
@@ -53,7 +58,24 @@ class GameView:
         self.ghosts = build_ghost_sprites(size)
         self.pellet = build_pellet(max(2, cell // 10), PELLET_COLOR)
         self.super_pellet = build_pellet(max(3, cell // 4), SUPER_COLOR)
+        self._sprites = ([s for fs in self.pacman.values() for s in fs]
+                         + [s for g in self.ghosts.values()
+                            for s in g.values()]
+                         + [self.pellet, self.super_pellet])
         self.begin_step(game_state)
+
+    def _release_level(self) -> None:
+        """Destroy the MLX images of the previous level."""
+        for sprite in self._sprites:
+            release_sprite(sprite)
+        self._sprites = []
+        if hasattr(self, "maze_view"):
+            self.maze_view.image.destroy()
+
+    def release(self) -> None:
+        """Destroy every MLX image owned by the view."""
+        self._release_level()
+        self._panel.destroy()
 
     def begin_step(self, game_state: GameState) -> None:
         """Call just BEFORE game_state.update(): remember positions."""
@@ -137,7 +159,7 @@ class GameView:
             return
         cx = WIDTH // 2
         px, py = (WIDTH - PANEL_W) // 2, (HEIGHT - PANEL_H) // 2
-        fill_rect(screen, px, py, PANEL_W, PANEL_H, (0, 0, 0))
+        blit(screen, self._panel, px, py)
         top = py + 30
         score = f"FINAL SCORE {game_state.score}"
 

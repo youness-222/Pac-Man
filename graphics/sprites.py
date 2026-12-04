@@ -1,10 +1,11 @@
-"""Pixel sprites: Pac-Man, ghosts and pellets."""
+"""Pixel sprites built ONCE per level: Pac-Man, ghosts and pellets."""
 
 import os
 from typing import Dict, List, Tuple
 
 from game.entities import Direction, GhostState
-from .draw_tools import Image, Rgba, flip_image, load_image, scale_image
+from .draw_tools import (Image, Rgba, bake_image, flip_image, load_image,
+                         scale_image)
 
 IMAGES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "images")
@@ -48,7 +49,7 @@ def build_pacman_sprites(size: int) -> Dict[Direction, List[Image]]:
         Direction.DOWN: [rotate_cw(f) for f in frames],
         Direction.UP: [rotate_ccw(f) for f in frames],
     }
-    return oriented
+    return {d: [bake_image(f) for f in fs] for d, fs in oriented.items()}
 
 
 def _ghost_pixels(size: int, body: Rgba, mode: str) -> List[List[Rgba]]:
@@ -89,8 +90,8 @@ def _ghost_pixels(size: int, body: Rgba, mode: str) -> List[List[Rgba]]:
 
 def _bake_ghost(size: int, body: Rgba, mode: str) -> Image:
     """Build and bake one ghost sprite."""
-    return {"w": size, "h": size,
-            "pixels": _ghost_pixels(size, body, mode)}
+    return bake_image({"w": size, "h": size,
+                       "pixels": _ghost_pixels(size, body, mode)})
 
 
 def build_ghost_sprites(size: int) -> Dict[str, Dict[GhostState, Image]]:
@@ -113,4 +114,4 @@ def build_pellet(radius: int, color: Tuple[int, int, int]) -> Image:
                if (x - radius) ** 2 + (y - radius) ** 2 <= radius ** 2
                else clear
                for x in range(size)] for y in range(size)]
-    return {"w": size, "h": size, "pixels": pixels}
+    return bake_image({"w": size, "h": size, "pixels": pixels})

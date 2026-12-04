@@ -1,7 +1,9 @@
 """Draw score, level, time, hearts and cheat status above the maze."""
 
+from typing import List, Optional
+
 from game.game_state import GameState
-from .draw_tools import WIDTH, MlxImage, fill_rect
+from .draw_tools import WIDTH, MlxImage, Span, blit, new_image
 from .text_rendering import draw_centered, draw_text, text_height
 
 HUD_HEIGHT = 80          # the maze is built with top_margin=HUD_HEIGHT
@@ -25,14 +27,45 @@ HEART_W = len(HEART[0]) * HEART_SCALE
 HEART_H = len(HEART) * HEART_SCALE
 
 
+_heart: Optional[MlxImage] = None
+
+
+def _heart_image() -> MlxImage:
+    """Render the heart bitmap once into an MLX image (same pixels)."""
+    global _heart
+    if _heart is None:
+        image = new_image(HEART_W, HEART_H)
+        pixel = image.pack(HEART_COLOR)
+        rows: List[List[Span]] = []
+        for line in HEART:
+            spans: List[Span] = []
+            col = 0
+            while col < len(line):
+                if line[col] != "1":
+                    col += 1
+                    continue
+                start = col
+                while col < len(line) and line[col] == "1":
+                    col += 1
+                spans.append((start * HEART_SCALE,
+                              pixel * ((col - start) * HEART_SCALE)))
+            rows.extend([list(spans) for _ in range(HEART_SCALE)])
+        image.write_spans(rows)
+        _heart = image
+    return _heart
+
+
+def release_hud() -> None:
+    """Destroy the cached heart image."""
+    global _heart
+    if _heart is not None:
+        _heart.destroy()
+        _heart = None
+
+
 def _draw_heart(screen: MlxImage, x: int, y: int) -> None:
-    """Draw one heart directly from its small bitmap."""
-    for row, bits in enumerate(HEART):
-        for column, bit in enumerate(bits):
-            if bit == "1":
-                fill_rect(screen, x + column * HEART_SCALE,
-                          y + row * HEART_SCALE,
-                          HEART_SCALE, HEART_SCALE, HEART_COLOR)
+    """Draw one heart."""
+    blit(screen, _heart_image(), x, y)
 
 
 def _on_off(value: bool) -> str:

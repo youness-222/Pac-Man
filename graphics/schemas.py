@@ -1,7 +1,7 @@
 """Menu buttons."""
 
 import os
-from .draw_tools import Color, draw_rounded_rect
+from .draw_tools import Color, blit, rounded_rect_image
 from .text_rendering import draw_text, text_height, text_width
 from typing import Dict, List, Tuple
 from .constants import WIDTH
@@ -28,18 +28,32 @@ class Button:
         self.action = action
         self.radius = radius
         self.text_scale = text_scale
+        self._images: Dict[bool, MlxImage] = {}
+
+    def _image(self, hovered: bool) -> MlxImage:
+        """Return the (cached) image for the normal or hovered look."""
+        if hovered not in self._images:
+            r, g, b = self.color
+            color = (r * 3 // 4, g * 3 // 4, b * 3 // 4) if hovered \
+                else self.color
+            self._images[hovered] = rounded_rect_image(
+                self.width, self.height, color, self.radius)
+        return self._images[hovered]
 
     def draw(self, screen: MlxImage, hovered: bool = False) -> None:
         """Draw the button and its label into the frame."""
-        r, g, b = self.color
-        color = (r * 3 // 4, g * 3 // 4, b * 3 // 4) if hovered else self.color
-        draw_rounded_rect(screen, self.x, self.y, self.width, self.height,
-                          self.radius, color)
+        blit(screen, self._image(hovered), self.x, self.y)
         tw = text_width(self.text, self.text_scale)
         th = text_height(self.text_scale)
         draw_text(screen, self.x + (self.width - tw) // 2,
                   self.y + (self.height - th) // 2, self.text,
                   (0, 0, 0), self.text_scale)
+
+    def release(self) -> None:
+        """Destroy the cached images."""
+        for image in self._images.values():
+            image.destroy()
+        self._images.clear()
 
     def contains(self, mouse_x: int, mouse_y: int) -> bool:
         """Tell whether a point is inside the button."""

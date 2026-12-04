@@ -15,13 +15,15 @@ from game.highscore import (MAX_NAME_LENGTH, add_score, is_name_char,
                             load_scores)
 from . import keys
 from .constants import BUTTONS, HEIGHT, WIDTH
-from .draw_tools import MlxImage, clear_image, new_image, set_backend
+from .draw_tools import (MlxImage, clear_image, new_image, release_sprite,
+                         set_backend)
 from .game_view import PAUSE_ITEMS, GameView
+from .hud import release_hud
 from .mlx_backend import MlxBackend
 from .screens import (draw_instructions_screen, draw_name_entry_screen,
                       draw_scores_screen)
 from .schemas import draw_menu
-from .text_rendering import draw_centered
+from .text_rendering import clear_text_cache, draw_centered
 
 FPS = 90                     # target frames per second (hook rate)
 ANIM_RATE = 90               # animation ticks per second (fixed speed)
@@ -72,6 +74,7 @@ class App:
         self.tick = 0
         self.frames = 0
         self.last_time = time.monotonic()
+        self._last_signature: Any = None
         self._pending_start = False
 
     # ---------------------------------------------------------------
@@ -117,6 +120,10 @@ class App:
         self.tick += 1
         self.frames += 1
         self._update(elapsed, elapsed * ANIM_RATE)
+        signature = self._signature()
+        if signature == self._last_signature:
+            return                  # nothing visible changed: skip put
+        self._last_signature = signature
         self._draw()
         self.gfx.put_image(self.frame.handle, 0, 0)
         if self._pending_start:
@@ -129,6 +136,30 @@ class App:
             if entry.contains(*self.mouse):
                 return index
         return -1
+
+    def _signature(self) -> Any:
+        """Everything that changes what is drawn (compared per tick)."""
+        screen, game, view = self.screen, self.game, self.view
+        if screen is AppScreen.MENU:
+            return (screen, self.tick // 2, self._hover_index(),
+                    self.message)
+        if screen is AppScreen.GAME and game and view:
+            if game.phase is GamePhase.PLAYING:
+                return (screen, self.frames)      # entities slide: redraw
+            return (screen, game.phase, game.score, int(game.time_left),
+                    game.level_number, game.player.position,
+                    game.player.direction, game.player.lives,
+                    tuple((g.position, g.state) for g in game.ghosts),
+                    len(game.level.pacgums), len(game.level.super_pacgums),
+                    self.tick // 6 % 2, self.tick // 20 % 2,
+                    view.pause_choice, game.cheat_enabled,
+                    game.invincible, game.freeze_ghosts, game.fast_player)
+        if screen is AppScreen.NAME_ENTRY and game:
+            return (screen, self.name, self.tick // 30 % 2, game.score)
+        if screen is AppScreen.SCORES:
+            return (screen, tuple((e["name"], e["score"])
+                                  for e in self.scores))
+        return (screen,)
 
     # ---------------------------------------------------------------
     # Event handlers
@@ -221,6 +252,8 @@ class App:
 
     def _close_game(self) -> None:
         """Free the game images and return to the menu."""
+        if self.view is not None:
+            self.view.release()
         self.game = self.view = None
         self.screen = AppScreen.MENU
 
@@ -290,6 +323,10 @@ class App:
     def shutdown(self) -> None:
         """Destroy every image, the window, then release MiniLibX."""
         self._close_game()
+        for entry in BUTTONS:
+            entry.release()
+        clear_text_cache()
+        release_hud()
         self.frame.destroy()
         self.gfx.shutdown()
 
