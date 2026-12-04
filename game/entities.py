@@ -30,6 +30,10 @@ class Entity:
         """Put the entity back on its spawn cell."""
         self.x, self.y = self._spawn
 
+    @property
+    def spawn(self) -> tuple[int, int]:
+        return self._spawn
+
 
 class GhostState(Enum):
     """What a ghost is currently doing."""
