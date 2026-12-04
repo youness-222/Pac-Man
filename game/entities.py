@@ -18,7 +18,7 @@ class Entity:
         """Place the entity on cell (x, y), which is also its spawn cell."""
         self.x = x
         self.y = y
-        self.direction = direction
+        self.direction: Direction | None = direction
         self._spawn = (x, y)
         
     @property
