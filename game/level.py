@@ -13,10 +13,10 @@ class Level:
     """Static layout of a level: maze, spawn cells and pellets."""
 
     def __init__(self, number: int, width: int, height: int, seed: int,
-                 pacgum_count: int, time_limit: int) -> None:
+                 pacgum_count: int, level_max_time: int) -> None:
         """Build the maze, pick the spawn cells and place the pellets."""
         self.number = number
-        self.time_limit = time_limit
+        self.level_max_time = level_max_time
         self.maze: Maze = load_maze(width, height, seed)
 
         self.ghost_spawns: List[Cell] = [
@@ -27,7 +27,8 @@ class Level:
         candidates = [
             (cx, cy), (cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)
         ]
-        self.player_spawn: Cell = (0, 0)
+
+        self.player_spawn: Cell = (0,0)
         for x, y in candidates:
             if self.maze.is_walkable(x, y):
                 self.player_spawn = (x, y)
