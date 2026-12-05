@@ -8,11 +8,7 @@ import time
 MIN_LEVELS = 10
 GHOST_NAMES = ("blinky", "pinky", "inky", "clyde")
 EDIBLE_DURATION = 7
-
 RESPAWN_DELAY = 5.0
-PINKY_AHEAD = 4
-CLYDE_DISTANCE = 8
-
 
 PLAYER_STEP = 0.12 
 GHOST_STEP = 0.20    
@@ -49,8 +45,8 @@ class GameState:
         self.edible_until: float
         self.start_time: float
 
-        self.last_player_move: float
-        self.last_ghost_move: float
+        self.last_player_move_time: float
+        self.last_ghost_move_time: float
 
         self.new_game()
 
@@ -83,8 +79,8 @@ class GameState:
                 if ghost.respawn_timer > 0.0:
                     ghost.respawn_timer += pause_duration
 
-            self.last_player_move += pause_duration
-            self.last_ghost_move += pause_duration
+            self.last_player_move_time += pause_duration
+            self.last_ghost_move_time+= pause_duration
             self.paused_at = 0.0
 
     def update(self) -> None:
@@ -99,8 +95,8 @@ class GameState:
             self.phase = GamePhase.GAME_OVER
             return
 
-        if now - self.last_player_move >= PLAYER_STEP:
-            self.last_player_move = now
+        if now - self.last_player_move_time >= PLAYER_STEP:
+            self.last_player_move_time = now
             self._move_player()
             self._eat_pacgum()
             self._eat_super_pacgum()
@@ -110,8 +106,8 @@ class GameState:
 
         self._update_edible_timer()
 
-        if now - self.last_ghost_move >= GHOST_STEP:
-            self.last_ghost_move = now
+        if now - self.last_ghost_move_time >= GHOST_STEP:
+            self.last_ghost_move_time = now
             self._ghosts_movement()
             self._collision_check()
 
@@ -153,8 +149,8 @@ class GameState:
         self.level_number = number
         self.time_left = float(self.level.level_max_time)
         self.start_time = time.monotonic()
-        self.last_player_move = self.start_time
-        self.last_ghost_move = self.start_time
+        self.last_player_move_time = self.start_time
+        self.last_ghost_move_time = self.start_time
 
     def _move_player(self) -> None:
         cx = self.player.x
@@ -185,7 +181,10 @@ class GameState:
     def _update_edible_timer(self) -> None:
 
         if self.edible_until > 0.0 and time.monotonic() >= self.edible_until:
+
             for ghost in self.ghosts:
+                #i did put this cond to protect if already
+                #there is a ghost in respawning state
                 if ghost.state is GhostState.EDIBLE:
                     ghost.state = GhostState.CHASE
             self.edible_until = 0.0
@@ -200,6 +199,7 @@ class GameState:
         self.edible_until = time.monotonic() + EDIBLE_DURATION
 
         for ghost in self.ghosts:
+            #cond for respawning ghosts case 
             if ghost.state is GhostState.CHASE:
                 ghost.state = GhostState.EDIBLE
 
@@ -215,7 +215,9 @@ class GameState:
 
     def _collision_check(self) -> bool:
         """Handle ghost-player collision and return True if the player died."""
+
         for ghost in self.ghosts:
+
             if (ghost.position != self.player.position
                     or ghost.state is GhostState.RESPAWNING):
                 continue
@@ -228,10 +230,12 @@ class GameState:
             if self.player.lives <= 0:
                 self.phase = GamePhase.GAME_OVER
                 return True
+            
             self.player.respawn()
             self.player.next_direction = None
             self.player.direction = Direction.LEFT
             self.edible_until = 0.0
+
             for other in self.ghosts:
                 other.respawn()
                 other.state = GhostState.CHASE
@@ -274,12 +278,12 @@ class GameState:
         dx, dy, _ = self.player.direction.value
 
         if ghost.name == "pinky":
-            tx, ty = px + dx * PINKY_AHEAD, py + dy * PINKY_AHEAD
+            tx, ty = px + dx * 4, py + dy * 4
         elif ghost.name == "inky":
-            tx, ty = px - dx * PINKY_AHEAD, py - dy * PINKY_AHEAD
+            tx, ty = px - dx * 4, py - dy * 4
         elif ghost.name == "clyde":
             distance = abs(ghost.x - px) + abs(ghost.y - py)
-            if distance > CLYDE_DISTANCE:
+            if distance > 8:
                 return px, py
             return ghost.spawn
         else:
@@ -289,8 +293,9 @@ class GameState:
             return tx, ty
         return px, py
 
-    def _flee_direction(self, ghost: Ghost) -> Direction | None:
+    def _run_away_direction(self, ghost: Ghost) -> Direction | None:
         """Return the open move that gets the ghost farthest from the player."""
+
         maze = self.level.maze
         px, py = self.player.position
         best: Direction | None = None
@@ -300,14 +305,19 @@ class GameState:
             dx, dy, side = direction.value
             nx = ghost.x + dx
             ny = ghost.y + dy
+
             if not maze.is_open(ghost.x, ghost.y, side):
                 continue
             if not maze.is_inside(nx, ny):
                 continue
+
             dist = abs(nx - px) + abs(ny - py)
+            #if dist was == 0 that mean no dist bitween 
+            #ghost and player so that we set dist with -1
             if dist > best_dist:
                 best_dist = dist
                 best = direction
+
         return best
 
     def _ghosts_movement(self) -> None:
@@ -317,7 +327,6 @@ class GameState:
 
         for ghost in self.ghosts:
 
-
             if ghost.state is GhostState.CHASE:
                 target = self._chase_target(ghost)
                 path = self._next_direction(ghost.position, target)
@@ -325,7 +334,7 @@ class GameState:
 
             #run away from the player
             elif ghost.state is GhostState.EDIBLE:
-                ghost.direction = self._flee_direction(ghost)
+                ghost.direction = self._run_away_direction(ghost)
 
             #BFS back to its corner wait RESPAWN_DELAY, then CHASE
             elif ghost.state is GhostState.RESPAWNING:
@@ -336,8 +345,10 @@ class GameState:
                 else:
                     # arrived at the corner: wait, then come back to life
                     ghost.direction = None
+                    #reached now to the spawn position 
                     if ghost.respawn_timer == 0.0:
                         ghost.respawn_timer = now + RESPAWN_DELAY
+                    #already in the spawn position     
                     elif now >= ghost.respawn_timer:
                         ghost.respawn_timer = 0.0
                         ghost.state = GhostState.CHASE
