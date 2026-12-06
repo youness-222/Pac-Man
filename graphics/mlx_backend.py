@@ -10,6 +10,7 @@ mlx_mouse_hook, mlx_loop_hook, mlx_loop, mlx_loop_exit.
 import importlib
 import re
 from typing import Any, Callable, Optional, Tuple
+import traceback
 
 DataAddr = Tuple[memoryview, int, int, int]
 
@@ -94,15 +95,18 @@ class MlxBackend:
 
     # ---- callbacks ----------------------------------------------------
 
-    def _guard(self, func: Callable[..., None]) -> Callable[..., int]:
+    def _guard (self, func: Callable[..., None]) -> Callable[..., int]:
         """Never let an exception cross the C boundary."""
-        def wrapper(*args: Any) -> int:
+
+        def wrapper (*args: Any) -> int:
             try:
                 func(*args[:-1])
             except Exception as err:
+                traceback.print_exc()
                 print(f"[pac-man] Fatal error: {err}")
                 self.loop_exit()
-            return 0
+                return 0
+
         return wrapper
 
     def hook(self, event: int, mask: int,

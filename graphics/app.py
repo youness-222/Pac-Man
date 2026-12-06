@@ -4,10 +4,9 @@ MiniLibX drives the program: mlx_hook / mlx_mouse_hook / mlx_loop_hook
 callbacks call the handlers below, and mlx_loop() runs until closed.
 """
 
-import os
 import time
 from enum import Enum, auto
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from game.entities import Direction
 from game.game_state import GamePhase, GameState
@@ -15,18 +14,16 @@ from game.highscore import (MAX_NAME_LENGTH, add_score, is_name_char,
                             load_scores)
 from . import keys
 from .constants import BUTTONS, HEIGHT, WIDTH
-from .draw_tools import (MlxImage, clear_image, new_image, release_sprite,
-                         set_backend)
+from .draw_tools import MlxImage, clear_image, new_image, set_backend
 from .game_view import PAUSE_ITEMS, GameView
 from .hud import release_hud
 from .mlx_backend import MlxBackend
+from .schemas import draw_menu
 from .screens import (draw_instructions_screen, draw_name_entry_screen,
                       draw_scores_screen)
-from .schemas import draw_menu
 from .text_rendering import clear_text_cache, draw_centered
 
 FPS = 90                     # target frames per second (hook rate)
-ANIM_RATE = 90               # animation ticks per second (fixed speed)
 FRAME_TIME = 1.0 / FPS
 MENU_COLOR = (0, 0, 0)
 ENTER_KEYS = (keys.K_RETURN, keys.K_KP_ENTER)
@@ -41,6 +38,11 @@ CHEAT_KEYS = {
     keys.K_I: "invincible", keys.K_F: "freeze", keys.K_G: "fast",
     keys.K_L: "life", keys.K_N: "skip",
 }
+
+
+def _fold(keycode: int) -> int:
+    """Caps Lock / Shift deliver 'W' instead of 'w': fold to lowercase."""
+    return keycode + 32 if 65 <= keycode <= 90 else keycode
 
 
 class AppScreen(Enum):
@@ -60,7 +62,7 @@ class App:
     def __init__(self, config: Dict[str, Any]) -> None:
         """mlx_init + window + frame buffer; load the high scores."""
         self.gfx = MlxBackend(WIDTH, HEIGHT, "Pac-Man")
-        set_backend(self.gfx)     #<------------i am here
+        set_backend(self.gfx)
         self.config = config
         self.frame: MlxImage = new_image(WIDTH, HEIGHT)
         self.scores_file: str = config["highscore_filename"]
@@ -72,9 +74,7 @@ class App:
         self.message = ""
         self.mouse: Tuple[int, int] = (0, 0)
         self.tick = 0
-        self.frames = 0
         self.last_time = time.monotonic()
-        self._last_signature: Any = None
         self._pending_start = False
 
     # ---------------------------------------------------------------
@@ -83,15 +83,13 @@ class App:
 
     def _on_key_press(self, keycode: int) -> None:
         """mlx_hook(KeyPress): route a key to the current screen."""
-
         if self.screen is AppScreen.GAME:
-            self._game_event(keycode)
+            self._game_event(_fold(keycode))
         elif self.screen is AppScreen.NAME_ENTRY:
             self._name_event(keycode)
         elif self.screen in (AppScreen.SCORES, AppScreen.INSTRUCTIONS):
             if keycode in ENTER_KEYS + (keys.K_ESCAPE,):
                 self.screen = AppScreen.MENU
-
 
     def _on_mouse(self, button: int, x: int, y: int) -> None:
         """mlx_mouse_hook: a mouse button was pressed."""
@@ -109,57 +107,21 @@ class App:
         self.gfx.loop_exit()
 
     def _on_frame(self) -> None:
-        """mlx_loop_hook: update every tick, draw/put only on change."""
+        """mlx_loop_hook: update, draw and show one frame."""
         now = time.monotonic()
         elapsed = now - self.last_time
         if elapsed < FRAME_TIME:
             if FRAME_TIME - elapsed > 0.003:
-                time.sleep(0.001)   # never block the MLX event pump long
+                time.sleep(0.001)
             return
         self.last_time = now
         self.tick += 1
-        self.frames += 1
-        self._update(elapsed, elapsed * ANIM_RATE)
-        signature = self._signature()
-        if signature == self._last_signature:
-            return                  # nothing visible changed: skip put
-        self._last_signature = signature
+        self._update()
         self._draw()
         self.gfx.put_image(self.frame.handle, 0, 0)
         if self._pending_start:
             self._pending_start = False
             self._start_game()
-
-    def _hover_index(self) -> int:
-        """Index of the menu button under the mouse (-1 if none)."""
-        for index, entry in enumerate(BUTTONS):
-            if entry.contains(*self.mouse):
-                return index
-        return -1
-
-    def _signature(self) -> Any:
-        """Everything that changes what is drawn (compared per tick)."""
-        screen, game, view = self.screen, self.game, self.view
-        if screen is AppScreen.MENU:
-            return (screen, self.tick // 2, self._hover_index(),
-                    self.message)
-        if screen is AppScreen.GAME and game and view:
-            if game.phase is GamePhase.PLAYING:
-                return (screen, self.frames)      # entities slide: redraw
-            return (screen, game.phase, game.score, int(game.time_left),
-                    game.level_number, game.player.position,
-                    game.player.direction, game.player.lives,
-                    tuple((g.position, g.state) for g in game.ghosts),
-                    len(game.level.pacgums), len(game.level.super_pacgums),
-                    self.tick // 6 % 2, self.tick // 20 % 2,
-                    view.pause_choice, game.cheat_enabled,
-                    game.invincible, game.freeze_ghosts, game.fast_player)
-        if screen is AppScreen.NAME_ENTRY and game:
-            return (screen, self.name, self.tick // 30 % 2, game.score)
-        if screen is AppScreen.SCORES:
-            return (screen, tuple((e["name"], e["score"])
-                                  for e in self.scores))
-        return (screen,)
 
     # ---------------------------------------------------------------
     # Event handlers
@@ -188,7 +150,9 @@ class App:
         """Create a game; a failing maze generator must not crash us."""
         try:
             game = GameState(self.config)       # maze generator + level
-            view = GameView(game)               # maze image + sprites
+            game.toggle_pause()                 # freeze the clocks while
+            view = GameView(game)               # the images are built
+            game.toggle_pause()
         except Exception as err:
             self.message = "COULD NOT START THE GAME (SEE TERMINAL)"
             print(f"[game] Cannot start: {err}")
@@ -268,13 +232,17 @@ class App:
     # Update and draw
     # ---------------------------------------------------------------
 
-    def _update(self, delta_time: float, scale: float = 1.0) -> None:
-        """Advance the running game and the menu animation."""
+    def _update(self) -> None:
+        """Advance the running game."""
         game, view = self.game, self.view
-        if (self.screen is AppScreen.GAME and game is not None
+        if not (self.screen is AppScreen.GAME and game is not None
                 and view is not None and game.phase is GamePhase.PLAYING):
-            view.begin_step(game)
-            game.update(delta_time)
+            return
+        game.update()
+        if game.phase is GamePhase.PLAYING and view.level is not game.level:
+            game.toggle_pause()      # a new maze takes time to draw:
+            view.sync(game)          # don't let it eat the level clock
+            game.toggle_pause()
 
     def _draw(self) -> None:
         """Draw the current screen into the frame buffer."""
@@ -306,12 +274,12 @@ class App:
 
     def run(self) -> None:
         """Register the MLX hooks and enter mlx_loop()."""
-        g: MlxBackend= self.gfx
-        g.hook(keys.EVENT_KEY_PRESS, keys.MASK_KEY_PRESS,    # listen for pressed key
+        g: MlxBackend = self.gfx
+        g.hook(keys.EVENT_KEY_PRESS, keys.MASK_KEY_PRESS,
                self._on_key_press)
-        g.hook(keys.EVENT_MOTION, keys.MASK_POINTER_MOTION,      # remember the last mouse position
+        g.hook(keys.EVENT_MOTION, keys.MASK_POINTER_MOTION,
                self._on_motion)
-        g.hook(keys.EVENT_DESTROY, 0, self._on_close)    # Listen for game closure
+        g.hook(keys.EVENT_DESTROY, 0, self._on_close)
         g.mouse_hook(self._on_mouse)
         g.loop_hook(self._on_frame)
         self.last_time = time.monotonic()

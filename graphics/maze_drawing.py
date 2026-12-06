@@ -12,6 +12,7 @@ from maze.maze import CLOSED, EAST, NORTH, SOUTH, WEST, Maze
 from .draw_tools import (HEIGHT, WIDTH, MlxImage, blit, clear_image,
                          fill_rect, new_image, put_pixel)
 
+
 WALL_COLOR = (33, 33, 222)
 CLOSED_COLOR = (20, 20, 140)      # the isolated '42' cells
 MAX_WALL = 8                      # thickest wall, in pixels

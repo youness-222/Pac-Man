@@ -21,7 +21,7 @@ Sprite = Dict[str, Any]
 Image = Sprite       # kept: sprites are still {"w","h","pixels",...} dicts
 
 # XPM has no alpha channel semantics that are identical on every MLX build,
-# so transparent pixels are stored in the XPM as this key colour.
+# so transparent pixels are stored in the XPM as this key color.
 TRANSPARENT_KEY: Color = (255, 0, 255)
 
 _backend: Optional[MlxBackend] = None
@@ -46,8 +46,8 @@ class MlxImage:
     def __init__(self, width: int, height: int) -> None:
         """mlx_new_image() + mlx_get_data_addr()."""
         backend = get_backend()
-        self.w = width
-        self.h = height
+        self.width = width
+        self.height = height
         self.handle: Any = backend.new_image(width, height)
         data, bpp, line, fmt = backend.get_data_addr(self.handle)
         self.buf: memoryview = data if data.format == "B" \
@@ -61,7 +61,7 @@ class MlxImage:
         self.spans: Optional[List[List[Span]]] = None
 
     def pack(self, color: Color, alpha: int = 255) -> bytes:
-        """Encode one colour as the bytes of one pixel."""
+        """Encode one color as the bytes of one pixel."""
         r, g, b = color
         if self.bytespp == 3:
             return bytes((b, g, r)) if self.fmt == 0 else bytes((r, g, b))
@@ -82,7 +82,7 @@ class MlxImage:
         return y * self.line + x * self.bytespp
 
     def write_spans(self, rows: List[List[Span]]) -> None:
-        """Write opaque runs (x, bytes) per row and remember them."""
+        """Write opaque runs (x, bytes) per row in the image buffer."""
         self.spans = rows
         for y, row in enumerate(rows):
             for x, data in row:
@@ -102,19 +102,19 @@ def new_image(width: int, height: int) -> MlxImage:
 
 
 def clear_image(img: MlxImage, color: Color) -> None:
-    """Fill the whole image with one colour (row by row)."""
-    row = img.pack(color) * img.w
+    """Fill the whole image with one color (row by row)."""
+    row = img.pack(color) * img.width
     if img.line == len(row):
-        img.buf[:len(row) * img.h] = row * img.h
+        img.buf[:len(row) * img.height] = row * img.height
         return
-    for y in range(img.h):
+    for y in range(img.height):
         start = y * img.line
         img.buf[start:start + len(row)] = row
 
 
 def put_pixel(img: MlxImage, x: int, y: int, color: Color) -> None:
     """Write one pixel, with the bounds check MLX leaves to us."""
-    if 0 <= x < img.w and 0 <= y < img.h:
+    if 0 <= x < img.width and 0 <= y < img.height:
         start = img.offset(x, y)
         img.buf[start:start + img.bytespp] = img.pack(color)
 
@@ -127,12 +127,12 @@ def get_pixel(img: MlxImage, x: int, y: int) -> Color:
 
 def fill_rect(img: MlxImage, x: int, y: int, w: int, h: int,
               color: Color) -> None:
-    """Fill a rectangle of the image buffer (clipped)."""
-    x0, x1 = max(0, x), min(img.w, x + w)
+    """Fill a rectangle with the image buffer (clipped)."""
+    x0, x1 = max(0, x), min(img.width, x + w)
     if x1 <= x0:
         return
     row = img.pack(color) * (x1 - x0)
-    for j in range(max(0, y), min(img.h, y + h)):
+    for j in range(max(0, y), min(img.height, y + h)):
         start = img.offset(x0, j)
         img.buf[start:start + len(row)] = row
 
@@ -144,25 +144,25 @@ def blit(dst: MlxImage, src: MlxImage, x: int, y: int) -> None:
     the finished frame is later shown with mlx_put_image_to_window().
     """
     bp = dst.bytespp
-    for sy in range(src.h):
-        dy = y + sy
-        if dy < 0 or dy >= dst.h:
+    for src_y in range(src.height):
+        dy = y + src_y
+        if dy < 0 or dy >= dst.height:
             continue
         if src.spans is None:
-            x0, x1 = max(0, x), min(dst.w, x + src.w)
+            x0, x1 = max(0, x), min(dst.width, x + src.width)
             if x1 <= x0:
                 continue
-            so = src.offset(x0 - x, sy)
+            so = src.offset(x0 - x, src_y)
             do = dst.offset(x0, dy)
             n = (x1 - x0) * bp
             dst.buf[do:do + n] = src.buf[so:so + n]
             continue
-        for sx, data in src.spans[sy]:
+        for src_x, data in src.spans[src_y]:
             count = len(data) // bp
-            px, first = x + sx, 0
+            px, first = x + src_x, 0
             if px < 0:
                 first, px = -px, 0
-            last = min(count, first + dst.w - px)
+            last = min(count, first + dst.width - px)
             if last <= first:
                 continue
             do = dst.offset(px, dy)
@@ -217,6 +217,7 @@ def bake_image(img: Sprite, brightness: int = 100,
     Transparency is all-or-nothing: a pixel is drawn or skipped.
     brightness < 100 darkens the sprite (good for a background).
     """
+
     mlx_image = new_image(img["w"], img["h"])
     rows: List[List[Span]] = []
     for pixel_row in img["pixels"]:
@@ -230,6 +231,7 @@ def bake_image(img: Sprite, brightness: int = 100,
                 chunk += mlx_image.pack((r * brightness // 100,
                                     g * brightness // 100,
                                     b * brightness // 100))
+
             elif start is not None:
                 spans.append((start, bytes(chunk)))
                 start = None

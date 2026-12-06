@@ -1,15 +1,7 @@
-"""Menu buttons."""
-
-import os
-from .draw_tools import Color, blit, rounded_rect_image
-from .text_rendering import draw_text, text_height, text_width
 from typing import Dict, List, Tuple
-from .constants import WIDTH
-from .draw_tools import MlxImage
-from .text_rendering import draw_centered
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-IMAGES_DIR = os.path.join(BASE_DIR, "images")
+from .draw_tools import WIDTH, Color, MlxImage, blit, rounded_rect_image
+from .text_rendering import draw_centered, draw_text, text_height, text_width
 
 
 class Button:

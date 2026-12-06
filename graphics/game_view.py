@@ -1,16 +1,16 @@
 """Draws one frame of the running game from a GameState (read only)."""
-
 import time
 from typing import Dict, List, Tuple, Union
 
-from game.entities import Ghost, Player
-from game.game_state import GamePhase, GameState
+from game.entities import Direction, Ghost, Player
+from game.game_state import GHOST_STEP, PLAYER_STEP, GamePhase, GameState
 from .draw_tools import (HEIGHT, WIDTH, Image, MlxImage, blit, clear_image,
                          draw_image, new_image, release_sprite)
-from .hud import HUD_HEIGHT, draw_hud
 from .maze_drawing import build_maze_view, draw_maze
-from .sprites import build_ghost_sprites, build_pacman_sprites, build_pellet
+from .hud import HUD_HEIGHT, draw_hud
+from .sprites import build_pacman_sprites, build_ghost_sprites, build_pellet
 from .text_rendering import draw_centered
+
 
 Cell = Tuple[int, int]
 
@@ -62,7 +62,6 @@ class GameView:
                          + [s for g in self.ghosts.values()
                             for s in g.values()]
                          + [self.pellet, self.super_pellet])
-        self.begin_step(game_state)
 
     def _release_level(self) -> None:
         """Destroy the MLX images of the previous level."""
@@ -72,16 +71,15 @@ class GameView:
         if hasattr(self, "maze_view"):
             self.maze_view.image.destroy()
 
+    def sync (self, game_state: GameState) -> None:
+        """Rebuild the images if the game moved on to another level."""
+        if game_state.level is not self.level:
+            self._bind(game_state)
+
     def release(self) -> None:
         """Destroy every MLX image owned by the view."""
         self._release_level()
         self._panel.destroy()
-
-    def begin_step(self, game_state: GameState) -> None:
-        """Call just BEFORE game_state.update(): remember positions."""
-        self.prev_player: Cell = game_state.player.position
-        self.prev_ghosts: List[Cell] = [g.position
-                                        for g in game_state.ghosts]
 
     def _between(self, prev: Cell, curr: Cell,
                  t: float) -> Tuple[int, int]:
@@ -95,7 +93,7 @@ class GameView:
         """Pixel position of an entity, sliding between its two cells."""
         cell = entity.position
         track = self._tracks.get(key)
-        interval = game_state.move_interval(entity)
+        interval = self._interval(entity, game_state)
         if track is None or track.dst != cell:
             old = track.dst if track else cell
             near = abs(old[0] - cell[0]) + abs(old[1] - cell[1]) == 1
@@ -113,8 +111,7 @@ class GameView:
     def draw(self, screen: MlxImage, game_state: GameState,
              tick: int, progress: float) -> None:
         """Draw the whole frame, back to front."""
-        if game_state.level is not self.level:       # a new level started
-            self._bind(game_state)
+        self.sync(game_state)
         draw_maze(screen, self.maze_view)
         self._draw_pellets(screen, game_state, tick)
         self._draw_ghosts(screen, game_state, progress)
@@ -186,3 +183,11 @@ class GameView:
             draw_centered(screen, cx, top + 170, score, WHITE, 4)
             draw_centered(screen, cx, top + 250,
                           "PRESS ENTER TO SAVE YOUR SCORE", GRAY, 2)
+
+
+    @staticmethod
+    def _interval (entity: Union[Player, Ghost], game_state: GameState) -> float:
+        """Seconds an entity takes to cross one cell."""
+        if isinstance(entity, Player):
+            return PLAYER_STEP / 2 if game_state.fast_player else PLAYER_STEP
+        return GHOST_STEP

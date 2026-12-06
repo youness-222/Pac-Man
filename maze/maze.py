@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Any, List
 
 NORTH, EAST, SOUTH, WEST = 1, 2, 4, 8
-CLOSED = NORTH | EAST | SOUTH | WEST
+CLOSED = 15
 
 
 class MazeError(Exception):
@@ -17,17 +17,21 @@ class Maze:
     height: int
     walls: List[List[int]]
 
-    def in_bounds(self, x: int, y: int) -> bool:
+    def is_inside(self, x: int, y: int) -> bool:
         """Return True if (x, y) is inside the grid."""
         return 0 <= x < self.width and 0 <= y < self.height
 
-    def has_wall(self, x: int, y: int, side: int) -> bool:
+    def is_open(self, x: int, y: int, side: int) -> bool:
+        """Return True if the given side of cell (x, y) is open."""
+        return self.walls[y][x] & side == 0
+
+    def has_wall (self, x: int, y: int, side: int) -> bool:
         """Return True if the given side of cell (x, y) is walled."""
         return bool(self.walls[y][x] & side)
 
     def is_walkable(self, x: int, y: int) -> bool:
         """Return True if the cell is inside the grid and not fully closed."""
-        return self.in_bounds(x, y) and self.walls[y][x] != CLOSED
+        return self.is_inside(x, y) and self.walls[y][x] != CLOSED
 
     @classmethod
     def from_grid(cls, grid: Any, width: int, height: int) -> "Maze":
@@ -52,5 +56,6 @@ class Maze:
                         or not 0 <= value <= 15):
                     raise MazeError(f"row {y}: invalid cell {value!r}")
             walls.append(list(row))
-            """return a validated instance"""
+        # return a validated instance
         return cls(width, height, walls)
+
