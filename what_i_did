@@ -1,0 +1,7 @@
+- I Moved The config loading process from the pac-man.py to config_loader.py for more dynamicity.
+- Fixed the problem of clyde he was freezing when you are <= 8 cells 
+- Added a edible speed cause before it was just one speed shared between the two states
+- Added game_score display and logic 
+- Added the cheat mode in game state that give extra speed, extra hurts, inviciblity and also you can skip levels easly
+- I added a is_open function that is like has_wall but in my logic i depended on is_open so i added it 
+- Instead of last_ghost_move object that remember just one ghost move i added a dict to remeber the movement for each gost by its name for adding a edible speed li makentich dayerha.

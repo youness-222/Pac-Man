@@ -3,7 +3,8 @@ import time
 from typing import Dict, List, Tuple, Union
 
 from game.entities import Direction, Ghost, Player
-from game.game_state import GHOST_STEP, PLAYER_STEP, GamePhase, GameState
+from game.game_state import (GHOST_STEP, PLAYER_STEP, GamePhase, GameState,
+                             ghost_step)
 from .draw_tools import (HEIGHT, WIDTH, Image, MlxImage, blit, clear_image,
                          draw_image, new_image, release_sprite)
 from .maze_drawing import build_maze_view, draw_maze
@@ -190,4 +191,4 @@ class GameView:
         """Seconds an entity takes to cross one cell."""
         if isinstance(entity, Player):
             return PLAYER_STEP / 2 if game_state.fast_player else PLAYER_STEP
-        return GHOST_STEP
+        return ghost_step(entity)

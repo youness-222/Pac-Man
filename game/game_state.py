@@ -10,11 +10,13 @@ from collections import deque
 MIN_LEVELS = 10
 MAX_LIVES = 10
 GHOST_NAMES = ("blinky", "pinky", "inky", "clyde")
-EDIBLE_DURATION = 7
+EDIBLE_DURATION = 10
 RESPAWN_DELAY = 5.0
 
-PLAYER_STEP = 0.24
-GHOST_STEP = 0.37
+PLAYER_STEP = 0.24  #the number of seconds that pac-man wait between two moves
+GHOST_STEP = 0.40
+EDIBLE_STEP = 0.47    # i added edible step
+RESPAWN_STEP = 0.20   # the eyes movement to spawn corner
 
 
 class GamePhase(Enum):
@@ -25,6 +27,13 @@ class GamePhase(Enum):
     GAME_OVER = "game_over"
     VICTORY = "victory"
 
+def ghost_step (ghost: Ghost) -> float:
+    """Seconds a ghost needs to cross one cell, depending on its state."""
+    if ghost.state is GhostState.EDIBLE:
+        return EDIBLE_STEP
+    if ghost.state is GhostState.RESPAWNING:
+        return RESPAWN_STEP
+    return GHOST_STEP
 
 class GameState:
     """Everything about a running game; the UI reads it, never edits it."""
@@ -35,6 +44,8 @@ class GameState:
         Args:
             config: the dict returned by the config parser.
         """
+        self.last_ghost_move_time = None
+        self.last_player_move_time = None
         self.config = config
         self.total_levels = max(MIN_LEVELS, len(config["level"]))
         self.score = 0
@@ -57,7 +68,8 @@ class GameState:
 
         self.last_player_move_time: float
         self.last_ghost_move_time: float
-
+        self._clyde_chase_until = 0.0
+        self.ghost_last_move: Dict[str, float] = {}  # added new gost speed controle
         self.new_game()
 
     def new_game (self) -> None:
@@ -91,6 +103,8 @@ class GameState:
 
             self.last_player_move_time += pause_duration
             self.last_ghost_move_time += pause_duration
+            for name in self.ghost_last_move:
+                self.ghost_last_move[name] += pause_duration
             self.paused_at = 0.0
 
     def toggle_cheat(self) -> None:
@@ -147,11 +161,10 @@ class GameState:
 
         self._update_edible_timer()
 
-        if (not self.freeze_ghosts
-                and now - self.last_ghost_move_time >= GHOST_STEP):
-            self.last_ghost_move_time = now
+        if not self.freeze_ghosts:
             self._ghosts_movement()
             self._collision_check()
+
 
     def _size_for (self, number: int) -> Tuple[int, int]:
         """Return (width, height) of a level; the last size is repeated."""
@@ -192,6 +205,7 @@ class GameState:
         self.start_time = time.monotonic()
         self.last_player_move_time = self.start_time
         self.last_ghost_move_time = self.start_time
+        self.ghost_last_move = {g.name: self.start_time for g in self.ghosts}
 
     def _move_player (self) -> None:
         cx = self.player.x
@@ -332,11 +346,18 @@ class GameState:
             tx, ty = px + dx * 4, py + dy * 4
         elif ghost.name == "inky":
             tx, ty = px - dx * 4, py - dy * 4
+
         elif ghost.name == "clyde":
+            now = time.monotonic()
             distance = abs(ghost.x - px) + abs(ghost.y - py)
-            if distance > 8:
+            if distance > 8 or now < self._clyde_chase_until:
+                return px, py  # far, or in chase window
+            if ghost.position == ghost.spawn:
+                # reached the corner: leave it and chase for 3 seconds
+                self._clyde_chase_until = now + 3.0
                 return px, py
             return ghost.spawn
+
         else:
             return px, py  # blinky
 
@@ -379,6 +400,9 @@ class GameState:
         now = time.monotonic()
 
         for ghost in self.ghosts:
+            if now - self.ghost_last_move[ghost.name] < ghost_step(ghost):
+                continue
+            self.ghost_last_move[ghost.name] = now
 
             if ghost.state is GhostState.CHASE:
                 target = self._chase_target(ghost)
