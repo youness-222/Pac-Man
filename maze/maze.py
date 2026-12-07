@@ -24,6 +24,13 @@ class Maze:
     def is_open(self, x: int, y: int, side: int) -> bool:
         """Return True if the given side of cell (x, y) is open."""
         return self.walls[y][x] & side == 0
+<<<<<<< HEAD
+=======
+
+    def has_wall (self, x: int, y: int, side: int) -> bool:
+        """Return True if the given side of cell (x, y) is walled."""
+        return bool(self.walls[y][x] & side)
+>>>>>>> main
 
     def is_walkable(self, x: int, y: int) -> bool:
         """Return True if the cell is inside the grid and not fully closed."""
@@ -54,3 +61,4 @@ class Maze:
             walls.append(list(row))
         # return a validated instance
         return cls(width, height, walls)
+

@@ -4,10 +4,21 @@ version = "0.1.0"
 description = "Pac-Man game in Python"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+	"mlx==2.2",
+
+]   # MiniLibX comes from the school wheel (mlx-*.whl)
 
 [dependency-groups]
 dev = [
+<<<<<<< HEAD
     "flake8>=7.4.1",
     "mypy>=2.4.1",
+=======
+    "flake8",
+    "mypy",
+    "pyinstaller",
+>>>>>>> main
 ]
+[tool.uv.sources]
+mlx = { path = "mlx/mlx-2.2-py3-none-any.whl" } 
