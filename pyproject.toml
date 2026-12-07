@@ -11,14 +11,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-<<<<<<< HEAD
-    "flake8>=7.4.1",
-    "mypy>=2.4.1",
-=======
     "flake8",
     "mypy",
     "pyinstaller",
->>>>>>> main
 ]
 [tool.uv.sources]
 mlx = { path = "mlx/mlx-2.2-py3-none-any.whl" } 
