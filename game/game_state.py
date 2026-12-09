@@ -13,8 +13,8 @@ GHOST_NAMES = ("blinky", "pinky", "inky", "clyde")
 EDIBLE_DURATION = 10
 RESPAWN_DELAY = 5.0
 
-PLAYER_STEP = 0.24  #the number of seconds that pac-man wait between two moves
-GHOST_STEP = 0.40
+PLAYER_STEP = 0.55  #the number of seconds that pac-man wait between two moves
+GHOST_STEP = 0.55
 EDIBLE_STEP = 0.47    # i added edible step
 RESPAWN_STEP = 0.20   # the eyes movement to spawn corner
 
@@ -44,16 +44,14 @@ class GameState:
         Args:
             config: the dict returned by the config parser.
         """
-        self.last_ghost_move_time = None
-        self.last_player_move_time = None
         self.config = config
         self.total_levels = max(MIN_LEVELS, len(config["level"]))
         self.score = 0
         self.phase = GamePhase.PLAYING
-        self.level_number = 1
-        self.time_left = 0.0
+        self.level_number: int = 0
+        self.time_left: float = 0.0
 
-        self.cheat_enabled = False  #
+        self.cheat_enabled = False
         self.invincible = False
         self.freeze_ghosts = False
         self.fast_player = False
@@ -63,13 +61,12 @@ class GameState:
         self.ghosts: List[Ghost]
 
         self.paused_at: float = 0.0
-        self.edible_until: float
-        self.start_time: float
+        self.edible_until: float = 0.0
+        self.start_time: float = 0.0
 
-        self.last_player_move_time: float
-        self.last_ghost_move_time: float
-        self._clyde_chase_until = 0.0
-        self.ghost_last_move: Dict[str, float] = {}  # added new gost speed controle
+        self.last_player_move_time: float = 0.0
+        self.ghost_last_move_time: Dict[str, float] = {}  # added new gost speed controle
+        self._clyde_chase_until: float = 0.0
         self.new_game()
 
     def new_game (self) -> None:
@@ -102,9 +99,8 @@ class GameState:
                     ghost.respawn_timer += pause_duration
 
             self.last_player_move_time += pause_duration
-            self.last_ghost_move_time += pause_duration
-            for name in self.ghost_last_move:
-                self.ghost_last_move[name] += pause_duration
+            for name in self.ghost_last_move_time:
+                self.ghost_last_move_time[name] += pause_duration
             self.paused_at = 0.0
 
     def toggle_cheat(self) -> None:
@@ -204,8 +200,7 @@ class GameState:
         self.time_left = float(self.level.level_max_time)
         self.start_time = time.monotonic()
         self.last_player_move_time = self.start_time
-        self.last_ghost_move_time = self.start_time
-        self.ghost_last_move = {g.name: self.start_time for g in self.ghosts}
+        self.ghost_last_move_time = {g.name: self.start_time for g in self.ghosts}
 
     def _move_player (self) -> None:
         cx = self.player.x
@@ -296,9 +291,11 @@ class GameState:
             self.player.next_direction = None
             self.player.direction = Direction.LEFT
             self.edible_until = 0.0
+            self._clyde_chase_until = 0.0
 
             for other in self.ghosts:
                 other.respawn()
+                self.ghost_last_move_time[other.name] = time.monotonic()
                 other.state = GhostState.CHASE
                 other.respawn_timer = 0.0
 
@@ -400,9 +397,9 @@ class GameState:
         now = time.monotonic()
 
         for ghost in self.ghosts:
-            if now - self.ghost_last_move[ghost.name] < ghost_step(ghost):
+            if now - self.ghost_last_move_time[ghost.name] < ghost_step(ghost):
                 continue
-            self.ghost_last_move[ghost.name] = now
+            self.ghost_last_move_time[ghost.name] = now
 
             if ghost.state is GhostState.CHASE:
                 target = self._chase_target(ghost)
